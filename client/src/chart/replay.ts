@@ -619,6 +619,9 @@ export class ReplayEngine {
       pnl, r: risk > 0 ? Math.round((pnl / risk) * 100) / 100 : rOf(p, exit), tf: this.hooks.stepTf(), saved: 'pending',
     };
     this.trades = [...this.trades, t];
+    // replace the "Bought … (working order filled)" note: it is stale once the position is gone
+    const why = reason === 'stop' ? 'Stopped out' : reason === 'target' ? 'Target hit' : 'Closed';
+    this.message = `${why} @ ${toTick(exit)}: ${pnl >= 0 ? '+' : '−'}$${Math.abs(pnl).toFixed(2)} (${t.r >= 0 ? '+' : ''}${t.r}R)`;
     this.hooks.onOverlays();
     this.hooks.onClosed(t);
   }
