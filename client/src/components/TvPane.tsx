@@ -42,6 +42,7 @@ export default function TvPane(props: {
   theme: 'dark' | 'light';
   timezone: 'America/New_York' | 'America/Phoenix';
   symbol?: string;
+  label?: string;   // readable name for the corner badge
 }) {
   const { interval, theme, timezone } = props;
   // TradingView's free widget does not allow CME futures ("only available on TradingView"),
@@ -133,7 +134,7 @@ export default function TvPane(props: {
           borderRadius: 3,
         }}
       >
-        TradingView · Nasdaq-100 CFD live (not NQ futures prices)
+        {symbol === 'OANDA:NAS100USD' ? 'TradingView · Nasdaq-100 CFD live (not NQ futures prices)' : `TradingView · ${props.label ?? symbol}`}
       </div>
     </div>
   );

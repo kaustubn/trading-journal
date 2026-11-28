@@ -772,3 +772,7 @@
 .mc-light .mc-tabs { background: #e9ebf0; }
 .mc-light .mc-tab.on { background: #fff; color: #131722; }
 .mc-panel-sub { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--mc-dim); margin: 8px 0 2px; }
+/* related-market sets (Layout panel) and the TradingView window's symbol box */
+.mc-corr-sets { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.mc-corr-sets .mc-btn { height: auto; min-height: 26px; padding: 3px 8px; white-space: normal; text-align: left; }
+.mc-cell-sym { height: 22px; max-width: 170px; font-size: 11px; padding: 0 4px; }
