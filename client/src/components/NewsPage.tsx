@@ -111,6 +111,12 @@ function Notifications({ token }: { token: string }) {
           {chk('brief', 'Morning brief (7:30 New York)')}
           {chk('rules', 'Rule breaks')}
           {chk('prop', 'Prop limit warnings')}
+          {chk('quiet_on', 'Quiet hours: no news pings at night')}
+          {s.quiet_on && (
+            <label className="np-chk">From <input type="time" value={s.quiet_from} onChange={e => e.target.value && save({ quiet_from: e.target.value })} />
+              to <input type="time" value={s.quiet_to} onChange={e => e.target.value && save({ quiet_to: e.target.value })} />
+              <span className="hb-dim">{s.quiet_tz === 'BC' ? 'BC time (UTC-7)' : s.quiet_tz}. Rule breaks and prop warnings still come through; the morning brief waits until the end.</span></label>
+          )}
         </div>
       )}
       {msg && <div className={`hb-msg ${msg.ok ? 'ok' : 'err'}`}>{msg.t}</div>}

@@ -20,10 +20,12 @@ import { utcToNy } from '../shared/econCalendar';
 import { RULE_LABEL } from '../shared/habits';
 import { violations, accountToday, score } from './habitsData';
 import { earnings, premarket } from './marketData';
+import { isQuiet, Quiet } from '../shared/quietHours';
 
 export interface AlertUser {
   user_id: number; token: string; chat: string; account_id: number | null; news: boolean; earnings: boolean; rules: boolean; prop: boolean; brief: boolean; lead_min: number;
   tg?: boolean; push?: boolean; headlines?: boolean; bigmove?: boolean; bigmove_pct?: number;
+  quiet?: Quiet | null;   // quiet hours: no market news pings inside this window
 }
 
 /** One alert to every channel the user has on: Telegram and / or app notifications. Fails only if all fail. */
@@ -72,7 +74,8 @@ export async function loadUsers(): Promise<AlertUser[]> {
     const tg = !!(x.enabled && x.telegram_token && x.telegram_chat);
     return { user_id: x.user_id, token: tg ? String(decrypt(x.telegram_token) ?? '') : '', chat: tg ? x.telegram_chat : '', account_id: x.account_id,
       news: x.news, earnings: x.earnings, rules: x.rules, prop: x.prop, brief: x.brief, lead_min: Math.max(10, Number(x.lead_min) || 15),   // checks run every 10 min: a shorter lead could miss a release
-      tg, push: !!(x.push_enabled && x.has_push), headlines: x.headlines !== false, bigmove: x.bigmove !== false, bigmove_pct: Number(x.bigmove_pct) || 0.6 };
+      tg, push: !!(x.push_enabled && x.has_push), headlines: x.headlines !== false, bigmove: x.bigmove !== false, bigmove_pct: Number(x.bigmove_pct) || 0.6,
+      quiet: x.quiet_on === false ? null : { from: String(x.quiet_from ?? '22:00').trim(), to: String(x.quiet_to ?? '05:00').trim(), tz: x.quiet_tz || 'BC' } };
   }).filter(u => u.tg || u.push);
 }
 
@@ -127,8 +130,11 @@ export async function tickUser(u: AlertUser, now = Date.now()): Promise<string[]
   const send = (text: string, tag?: string) => () => { const [title, ...rest] = text.split('\n'); return deliver(u, title, rest.join('\n'), tag); };
   const ny = utcToNy(now);
   const weekday = ![0, 6].includes(new Date(`${ny.date}T12:00:00Z`).getUTCDay());
+  // quiet hours: skip market news (releases, headlines, fast moves, the brief) without logging them, so the
+  // brief still goes out after the window ends; rule-break and prop warnings below are never muted
+  const quiet = isQuiet(now, u.quiet);
 
-  if (u.news) {
+  if (u.news && !quiet) {
     const soon = (await upcoming(now, now + u.lead_min * 60000, false)).events.filter(e => e.impact === 'high' && e.kind !== 'earnings');
     const byTime = new Map<string, typeof soon>();
     for (const e of soon) byTime.set(e.utc, [...(byTime.get(e.utc) ?? []), e]);
@@ -141,7 +147,7 @@ export async function tickUser(u: AlertUser, now = Date.now()): Promise<string[]
       if (await once(u.user_id, `news:${utc}`, send(text, 'news'))) sent.push(`news:${utc}`);
     }
   }
-  if (u.headlines) {
+  if (u.headlines && !quiet) {
     // newest first, one per topic per 3 hours (several stories about the same event = one alert), at most 2 a tick
     const h = (await headlines()).list.filter(x => x.score >= IMPORTANT && x.pub >= now - 40 * 60000 && x.pub <= now + 60000);
     const seen = new Set<string>(); let n = 0;
@@ -153,7 +159,7 @@ export async function tickUser(u: AlertUser, now = Date.now()): Promise<string[]
       if (await once(u.user_id, key, send(`📰 ${x.title}\n${x.source}${x.also ? ` + ${x.also} more` : ''} · ${utcToNy(x.pub).time} New York`, 'headline'))) { sent.push(key); n++; }
     }
   }
-  if (u.bigmove && weekday) {
+  if (u.bigmove && weekday && !quiet) {
     const m = await nqFastMove().catch(() => null);
     if (m && Math.abs(m.pct) >= (u.bigmove_pct ?? 0.6)) {
       const [hh, mm] = ny.time.split(':').map(Number);
@@ -163,7 +169,7 @@ export async function tickUser(u: AlertUser, now = Date.now()): Promise<string[]
       if (await once(u.user_id, key, send(text, 'move'))) sent.push(key);
     }
   }
-  if (u.brief && weekday && ny.time >= '07:30' && ny.time <= '09:25') {
+  if (u.brief && weekday && !quiet && ny.time >= '07:30' && ny.time <= '09:25') {
     const text = await briefText(u, now);
     if (await once(u.user_id, `brief:${ny.date}`, send(text))) sent.push(`brief:${ny.date}`);
   }
