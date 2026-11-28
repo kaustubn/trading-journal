@@ -24,7 +24,7 @@ import type { KLineData } from 'klinecharts';
 import type { OrderInput } from '../chart/replay';
 import {
   TFS, tfLabel, parseTfInput, INDS, IND_KEYS, IndKey, parseParams, Settings, DEFAULTS, mergeSettings,
-  Meta, BarsResp, toK, FocusTrade, ChartType, CHART_TYPES, LAYOUTS, LayoutMode, layoutCount, PaneSource, applyTvPreset, applyStdPreset, snapshotOf, applySnapshot, switchTab, addTab, closeTab, renameTab,
+  Meta, BarsResp, toK, FocusTrade, ChartType, CHART_TYPES, LAYOUTS, LayoutMode, layoutCount, PaneSource, applyTvPreset, applyStdPreset, snapshotOf, applySnapshot, switchTab, addTab, closeTab, renameTab, TV_SYMBOLS, CORRELATION_SETS, validTvSym,
 } from '../chart/config';
 import '../styles/MarketChart.css';
 import SessionTimerBar from './SessionTimerBar';
@@ -188,7 +188,7 @@ export default function MarketChart({ token, focus }: { token: string; focus?: {
   const update = useCallback((patch: Partial<Settings> | ((cur: Settings) => Settings)) => {
     setS(cur => (typeof patch === 'function' ? patch(cur) : { ...cur, ...patch }));
   }, []);
-  const setPane = (i: number, patch: Partial<{ tf: number; src: PaneSource }>) =>
+  const setPane = (i: number, patch: Partial<{ tf: number; src: PaneSource; sym: string }>) =>
     update(cur => ({ ...cur, panes: cur.panes.map((p, j) => (j === i ? { ...p, ...patch } : p)) }));
   const openTfBox = (i: number) => { setTfPane(i); setTfText(''); setPanel('tf'); };
   const applyTf = (pin: boolean) => {
@@ -828,12 +828,27 @@ export default function MarketChart({ token, focus }: { token: string; focus?: {
                     <button className={p.src === 'journal' ? 'on' : ''} onClick={() => setPane(i, { src: 'journal' })}>Journal</button>
                     <button className={p.src === 'tv' ? 'on' : ''} onClick={() => setPane(i, { src: 'tv' })}>TV live</button>
                   </div>
+                  {p.src === 'tv' && (
+                    <select className="mc-input mc-cell-sym" value={p.sym ?? 'OANDA:NAS100USD'} title="Symbol of this TradingView window"
+                      onChange={e => {
+                        if (e.target.value === '__custom') {
+                          const v = (window.prompt('TradingView symbol (EXCHANGE:SYMBOL, e.g. OANDA:XAUUSD, FX:EURUSD, TVC:DXY)', p.sym ?? '') ?? '').trim().toUpperCase();
+                          if (validTvSym(v)) setPane(i, { sym: v });
+                        } else setPane(i, { sym: e.target.value });
+                      }}>
+                      {['USA', 'Commodities', 'India', 'Canada', 'Crypto'].map(g => (
+                        <optgroup key={g} label={g}>{TV_SYMBOLS.filter(x => x.group === g).map(x => <option key={x.sym} value={x.sym}>{x.label}</option>)}</optgroup>
+                      ))}
+                      {p.sym && !TV_SYMBOLS.some(x => x.sym === p.sym) && <option value={p.sym}>{p.sym}</option>}
+                      <option value="__custom">Other symbol…</option>
+                    </select>
+                  )}
                   {replayOn && p.src === 'journal' && <span className="mc-cell-tag">replay</span>}
                   {replayOn && p.src === 'tv' && <span className="mc-cell-tag mc-bad">not in replay</span>}
                 </div>
                 <div className="mc-cell-body">
                   {p.src === 'tv'
-                    ? <TvPane interval={p.tf} theme={s.theme} timezone={s.clock === 'BC' ? 'America/Phoenix' : 'America/New_York'} />
+                    ? <TvPane interval={p.tf} theme={s.theme} timezone={s.clock === 'BC' ? 'America/Phoenix' : 'America/New_York'} symbol={p.sym} />
                     : <ChartPane index={i} tf={p.tf} s={s} active={i === activeIdx} ws={ws} onActivate={setActive} />}
                 </div>
               </div>

@@ -213,7 +213,33 @@ export const LAYOUTS: { mode: LayoutMode; count: number; label: string }[] = [
   { mode: '4', count: 4, label: 'Four (2 × 2)' },
 ];
 export type PaneSource = 'journal' | 'tv';
-export interface PaneCfg { tf: number; src: PaneSource; }
+export interface PaneCfg { tf: number; src: PaneSource; sym?: string; }   // sym: TradingView symbol for a 'tv' window
+
+/** Symbols TradingView's free embed can show (CME futures, NSE and MCX data are not allowed in it). */
+export const TV_SYMBOLS: { sym: string; label: string; group: string }[] = [
+  { sym: 'OANDA:NAS100USD', label: 'Nasdaq 100 (NQ proxy)', group: 'USA' },
+  { sym: 'OANDA:SPX500USD', label: 'S&P 500 (ES proxy)', group: 'USA' },
+  { sym: 'OANDA:US30USD', label: 'Dow 30', group: 'USA' },
+  { sym: 'TVC:DXY', label: 'US dollar index (DXY)', group: 'USA' },
+  { sym: 'TVC:US10Y', label: 'US 10-year yield', group: 'USA' },
+  { sym: 'TVC:VIX', label: 'VIX (fear index)', group: 'USA' },
+  { sym: 'OANDA:XAUUSD', label: 'Gold (XAUUSD)', group: 'Commodities' },
+  { sym: 'OANDA:XAGUSD', label: 'Silver (XAGUSD)', group: 'Commodities' },
+  { sym: 'OANDA:WTICOUSD', label: 'WTI crude oil', group: 'Commodities' },
+  { sym: 'OANDA:BCOUSD', label: 'Brent crude oil', group: 'Commodities' },
+  { sym: 'OANDA:IN50USD', label: 'India 50 (Nifty proxy)', group: 'India' },
+  { sym: 'FX_IDC:USDINR', label: 'USD / INR', group: 'India' },
+  { sym: 'FX:USDCAD', label: 'USD / CAD', group: 'Canada' },
+  { sym: 'BITSTAMP:BTCUSD', label: 'Bitcoin', group: 'Crypto' },
+];
+/** One-click layouts of related markets (4 windows). */
+export const CORRELATION_SETS: { name: string; panes: PaneCfg[] }[] = [
+  { name: 'NQ + S&P + DXY + US10Y', panes: [{ tf: 5, src: 'journal' }, { tf: 5, src: 'tv', sym: 'OANDA:SPX500USD' }, { tf: 5, src: 'tv', sym: 'TVC:DXY' }, { tf: 5, src: 'tv', sym: 'TVC:US10Y' }] },
+  { name: 'NQ + VIX + gold + crude', panes: [{ tf: 5, src: 'journal' }, { tf: 5, src: 'tv', sym: 'TVC:VIX' }, { tf: 5, src: 'tv', sym: 'OANDA:XAUUSD' }, { tf: 5, src: 'tv', sym: 'OANDA:WTICOUSD' }] },
+  { name: 'India: Nifty + USD/INR + crude + gold', panes: [{ tf: 5, src: 'tv', sym: 'OANDA:IN50USD' }, { tf: 5, src: 'tv', sym: 'FX_IDC:USDINR' }, { tf: 5, src: 'tv', sym: 'OANDA:BCOUSD' }, { tf: 5, src: 'tv', sym: 'OANDA:XAUUSD' }] },
+  { name: 'Gold + DXY + US10Y + silver', panes: [{ tf: 15, src: 'tv', sym: 'OANDA:XAUUSD' }, { tf: 15, src: 'tv', sym: 'TVC:DXY' }, { tf: 15, src: 'tv', sym: 'TVC:US10Y' }, { tf: 15, src: 'tv', sym: 'OANDA:XAGUSD' }] },
+];
+export const validTvSym = (v: unknown): v is string => typeof v === 'string' && /^[A-Z0-9_]{1,20}:[A-Z0-9_.!]{1,24}$/.test(v);
 
 // ---------- settings (saved per user) ----------
 export interface Settings {
@@ -335,6 +361,7 @@ export function mergeSettings(saved: any): Settings {
     saved.panes.slice(0, 4).forEach((p: any, i: number) => {
       if (validTf(p?.tf)) s.panes[i].tf = p.tf;
       if (p?.src === 'journal' || p?.src === 'tv') s.panes[i].src = p.src;
+      if (validTvSym(p?.sym)) s.panes[i].sym = p.sym;
     });
   } else if (validTf(saved.tf)) {
     s.panes[0].tf = saved.tf; // settings saved before multi-chart had a single `tf`
