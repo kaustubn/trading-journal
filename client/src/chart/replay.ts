@@ -97,6 +97,17 @@ export function minutePath(k: KLineData): number[] {
 }
 
 const toTick = (v: number) => Math.round(v / TICK) * TICK;
+/**
+ * Fill price of a working entry order that the price path `px` just reached. A resting limit fills at its
+ * price: the path is interpolated second by second, so crossing it mid-minute must not hand out a better
+ * price than the limit. Only a gap (the minute opening past the limit) fills better, at the open. A stop
+ * becomes a market order and fills where the price is (slippage included).
+ */
+function fillPrice(o: { side: Side; type: 'limit' | 'stop'; price: number }, px: number, atOpen: boolean): number {
+  if (o.type === 'stop') return px;
+  if (!atOpen) return o.price;
+  return o.side === 'long' ? Math.min(px, o.price) : Math.max(px, o.price);
+}
 const rthMinute = (t: number) => { const m = etMinutes(t); return m >= 570 && m < 960; };
 
 export function pnlOf(p: Pick<Position, 'side' | 'qty' | 'contract' | 'entry'>, price: number): number {
@@ -291,7 +302,7 @@ export class ReplayEngine {
         : (o.type === 'limit' ? px >= o.price : px <= o.price));
       if (hit) {
         this.pending = this.pending.filter(o => o.id !== hit.id);
-        const fill = hit.type === 'limit' ? (hit.side === 'long' ? Math.min(px, hit.price) : Math.max(px, hit.price)) : px;
+        const fill = fillPrice(hit, px, this.part?.s === 0);
         this.openAt(hit, fill, t, minute);
         return;
       }
@@ -373,7 +384,7 @@ export class ReplayEngine {
           : (o.type === 'limit' ? px >= o.price : px <= o.price));
         if (hit) {
           this.pending = this.pending.filter(o => o.id !== hit.id);
-          const fill = hit.type === 'limit' ? (hit.side === 'long' ? Math.min(px, hit.price) : Math.max(px, hit.price)) : px;
+          const fill = fillPrice(hit, px, s === 0);
           this.openAt(hit, fill, k.timestamp + (s + 1) * 1000, k.timestamp);
         }
       }
