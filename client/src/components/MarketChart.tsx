@@ -848,7 +848,7 @@ export default function MarketChart({ token, focus }: { token: string; focus?: {
                 </div>
                 <div className="mc-cell-body">
                   {p.src === 'tv'
-                    ? <TvPane interval={p.tf} theme={s.theme} timezone={s.clock === 'BC' ? 'America/Phoenix' : 'America/New_York'} symbol={p.sym} />
+                    ? <TvPane interval={p.tf} theme={s.theme} timezone={s.clock === 'BC' ? 'America/Phoenix' : 'America/New_York'} symbol={p.sym} label={TV_SYMBOLS.find(x => x.sym === p.sym)?.label} />
                     : <ChartPane index={i} tf={p.tf} s={s} active={i === activeIdx} ws={ws} onActivate={setActive} />}
                 </div>
               </div>
@@ -967,6 +967,13 @@ export default function MarketChart({ token, focus }: { token: string; focus?: {
                   <button key={l.mode} className={`mc-layout-btn${s.layout === l.mode ? ' on' : ''}`} onClick={() => setLayout(l.mode)} title={l.label}>
                     <LayoutIcon mode={l.mode} big />
                   </button>
+                ))}
+              </div>
+              <div className="mc-panel-title mc-sub-title">Related markets <span className="mc-dim">(4 charts)</span></div>
+              <div className="mc-corr-sets">
+                {CORRELATION_SETS.map(c => (
+                  <button key={c.name} className="mc-btn mc-small" title="Four charts side by side: the journal NQ chart and / or TradingView live windows"
+                    onClick={() => update(cur => ({ ...cur, layout: '4', active: 0, panes: c.panes.map(p => ({ ...p })) }))}>{c.name}</button>
                 ))}
               </div>
               <label className="mc-check mc-row">

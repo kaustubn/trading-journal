@@ -215,29 +215,30 @@ export const LAYOUTS: { mode: LayoutMode; count: number; label: string }[] = [
 export type PaneSource = 'journal' | 'tv';
 export interface PaneCfg { tf: number; src: PaneSource; sym?: string; }   // sym: TradingView symbol for a 'tv' window
 
-/** Symbols TradingView's free embed can show (CME futures, NSE and MCX data are not allowed in it). */
+/** Symbols TradingView's free embed can show, each checked in the widget on 2026-11-28. Not allowed in it:
+ *  CME futures, TVC:DXY / TVC:US10Y / TVC:VIX, NSE / MCX; no intraday Nifty exists (BSE:SENSEX is daily only). */
 export const TV_SYMBOLS: { sym: string; label: string; group: string }[] = [
   { sym: 'OANDA:NAS100USD', label: 'Nasdaq 100 (NQ proxy)', group: 'USA' },
   { sym: 'OANDA:SPX500USD', label: 'S&P 500 (ES proxy)', group: 'USA' },
   { sym: 'OANDA:US30USD', label: 'Dow 30', group: 'USA' },
-  { sym: 'TVC:DXY', label: 'US dollar index (DXY)', group: 'USA' },
-  { sym: 'TVC:US10Y', label: 'US 10-year yield', group: 'USA' },
-  { sym: 'TVC:VIX', label: 'VIX (fear index)', group: 'USA' },
+  { sym: 'CAPITALCOM:DXY', label: 'US dollar index (DXY)', group: 'USA' },
+  { sym: 'OANDA:USB10YUSD', label: 'US 10-yr T-note (price: up = yield down)', group: 'USA' },
+  { sym: 'CAPITALCOM:VIX', label: 'VIX (fear index)', group: 'USA' },
   { sym: 'OANDA:XAUUSD', label: 'Gold (XAUUSD)', group: 'Commodities' },
   { sym: 'OANDA:XAGUSD', label: 'Silver (XAGUSD)', group: 'Commodities' },
   { sym: 'OANDA:WTICOUSD', label: 'WTI crude oil', group: 'Commodities' },
   { sym: 'OANDA:BCOUSD', label: 'Brent crude oil', group: 'Commodities' },
-  { sym: 'OANDA:IN50USD', label: 'India 50 (Nifty proxy)', group: 'India' },
-  { sym: 'FX_IDC:USDINR', label: 'USD / INR', group: 'India' },
+  { sym: 'AMEX:INDA', label: 'India ETF INDA (US hours, delayed)', group: 'India' },
+  { sym: 'FX:USDINR', label: 'USD / INR', group: 'India' },
   { sym: 'FX:USDCAD', label: 'USD / CAD', group: 'Canada' },
   { sym: 'BITSTAMP:BTCUSD', label: 'Bitcoin', group: 'Crypto' },
 ];
 /** One-click layouts of related markets (4 windows). */
 export const CORRELATION_SETS: { name: string; panes: PaneCfg[] }[] = [
-  { name: 'NQ + S&P + DXY + US10Y', panes: [{ tf: 5, src: 'journal' }, { tf: 5, src: 'tv', sym: 'OANDA:SPX500USD' }, { tf: 5, src: 'tv', sym: 'TVC:DXY' }, { tf: 5, src: 'tv', sym: 'TVC:US10Y' }] },
-  { name: 'NQ + VIX + gold + crude', panes: [{ tf: 5, src: 'journal' }, { tf: 5, src: 'tv', sym: 'TVC:VIX' }, { tf: 5, src: 'tv', sym: 'OANDA:XAUUSD' }, { tf: 5, src: 'tv', sym: 'OANDA:WTICOUSD' }] },
-  { name: 'India: Nifty + USD/INR + crude + gold', panes: [{ tf: 5, src: 'tv', sym: 'OANDA:IN50USD' }, { tf: 5, src: 'tv', sym: 'FX_IDC:USDINR' }, { tf: 5, src: 'tv', sym: 'OANDA:BCOUSD' }, { tf: 5, src: 'tv', sym: 'OANDA:XAUUSD' }] },
-  { name: 'Gold + DXY + US10Y + silver', panes: [{ tf: 15, src: 'tv', sym: 'OANDA:XAUUSD' }, { tf: 15, src: 'tv', sym: 'TVC:DXY' }, { tf: 15, src: 'tv', sym: 'TVC:US10Y' }, { tf: 15, src: 'tv', sym: 'OANDA:XAGUSD' }] },
+  { name: 'NQ + S&P + DXY + 10-yr', panes: [{ tf: 5, src: 'journal' }, { tf: 5, src: 'tv', sym: 'OANDA:SPX500USD' }, { tf: 5, src: 'tv', sym: 'CAPITALCOM:DXY' }, { tf: 5, src: 'tv', sym: 'OANDA:USB10YUSD' }] },
+  { name: 'NQ + VIX + gold + crude', panes: [{ tf: 5, src: 'journal' }, { tf: 5, src: 'tv', sym: 'CAPITALCOM:VIX' }, { tf: 5, src: 'tv', sym: 'OANDA:XAUUSD' }, { tf: 5, src: 'tv', sym: 'OANDA:WTICOUSD' }] },
+  { name: 'India ETF + USD/INR + crude + gold', panes: [{ tf: 5, src: 'tv', sym: 'AMEX:INDA' }, { tf: 5, src: 'tv', sym: 'FX:USDINR' }, { tf: 5, src: 'tv', sym: 'OANDA:BCOUSD' }, { tf: 5, src: 'tv', sym: 'OANDA:XAUUSD' }] },
+  { name: 'Gold + DXY + 10-yr + silver', panes: [{ tf: 15, src: 'tv', sym: 'OANDA:XAUUSD' }, { tf: 15, src: 'tv', sym: 'CAPITALCOM:DXY' }, { tf: 15, src: 'tv', sym: 'OANDA:USB10YUSD' }, { tf: 15, src: 'tv', sym: 'OANDA:XAGUSD' }] },
 ];
 export const validTvSym = (v: unknown): v is string => typeof v === 'string' && /^[A-Z0-9_]{1,20}:[A-Z0-9_.!]{1,24}$/.test(v);
 
