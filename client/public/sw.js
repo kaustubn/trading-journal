@@ -18,6 +18,9 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   // Never cache API calls — always live.
   if (req.method !== 'GET' || url.pathname.startsWith('/api')) return;
+  // Other sites (TradingView's chart loader, fonts): leave them to the browser. Fetching them here runs
+  // under this site's connect-src 'self' and fails, which broke the TradingView live windows.
+  if (url.origin !== self.location.origin) return;
 
   // Navigations: network-first so a new deploy is picked up; fall back to cache offline.
   if (req.mode === 'navigate') {
