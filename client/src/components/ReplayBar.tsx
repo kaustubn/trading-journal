@@ -566,7 +566,7 @@ export default function ReplayBar({ engine: e, clock, accounts, accountId, onAcc
         <span className="mc-grip" onPointerDown={startDrag} onDoubleClick={resetPos} title={mini ? 'Click: full replay bar · drag: move · double-click: dock under the chart' : 'Click: short replay bar · drag: move over the chart · double-click: dock under the chart'}><GripVertical size={14} /></span>
         <button className={`mc-tvbtn mc-tvsel mc-rfull${menu ? ' open' : ''}`} disabled={jumping} onClick={openMenu}
           title="Select starting point: a bar, a date, the first available date or a random bar">
-          <ArrowLeftToLine size={16} /> Select bar {menu ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          <ArrowLeftToLine size={16} /> <span className="mc-tvsel-txt">Select bar</span> {menu ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
         </button>
         <span className="mc-sep mc-rfull" />
         <button className="mc-tvbtn mc-tvicon mc-rfull" disabled={e.busy || e.playing} onClick={() => e.stepBack()} title="Step back (←)"><StepBack size={16} /></button>

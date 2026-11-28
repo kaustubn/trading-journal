@@ -347,9 +347,19 @@ const templates: OverlayTemplate<Drawing>[] = [
   },
   {
     ...base('jc_hline', 2), needDefaultXAxisFigure: false,
-    createPointFigures: ({ overlay, coordinates, bounding }) =>
-      [line([{ x: 0, y: coordinates[0].y }, { x: bounding.width, y: coordinates[0].y }], overlay.extendData),
-        ...lineText(overlay.extendData, bounding.width - 70, coordinates[0].y)],
+    createPointFigures: ({ overlay, coordinates, bounding }) => {
+      const d = overlay.extendData as Drawing | undefined;
+      const y = coordinates[0].y;
+      const ln = line([{ x: 0, y }, { x: bounding.width, y }], d);
+      if (!d?.text) return [ln];
+      // narrow charts (phone): a long label would run off the left edge, so drop its last " · " parts
+      // until it fits, and start it at the left edge when it is still wider than the usual spot allows
+      const room = bounding.width - 8, charW = 7;
+      let text = d.text;
+      while (text.length * charW > room && text.includes(' · ')) text = text.slice(0, text.lastIndexOf(' · '));
+      const fitsRight = text.length * charW <= bounding.width - 74;
+      return [ln, ...lineText({ ...d, text }, fitsRight ? bounding.width - 70 : 0, y, fitsRight ? 'right' : 'left')];
+    },
     createYAxisFigures: ({ chart, overlay, coordinates, bounding, yAxis }) => yAxisLabel(chart, overlay as O, coordinates, bounding, yAxis),
   },
   {
