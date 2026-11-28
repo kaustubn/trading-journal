@@ -21,6 +21,8 @@ self.addEventListener('fetch', (e) => {
   // Other sites (TradingView's chart loader, fonts): leave them to the browser. Fetching them here runs
   // under this site's connect-src 'self' and fails, which broke the TradingView live windows.
   if (url.origin !== self.location.origin) return;
+  // the page's "is there a new version?" check (boot.js) must reach the server, never this cache
+  if (url.searchParams.has('vcheck')) return;
 
   // Navigations: network-first so a new deploy is picked up; fall back to cache offline.
   if (req.mode === 'navigate') {
