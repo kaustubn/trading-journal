@@ -84,6 +84,8 @@ function Notifications({ token }: { token: string }) {
   };
   if (!s) return null;
   const on = here && s.push_enabled;
+  // the choices are saved per user, not per device: change them from any device once alerts are on somewhere
+  const anyOn = !!(s.push_enabled || s.enabled);
   const chk = (k: string, label: string) => (
     <label className="np-chk"><input type="checkbox" checked={!!s[k]} onChange={e => save({ [k]: e.target.checked })} /> {label}</label>
   );
@@ -96,12 +98,13 @@ function Notifications({ token }: { token: string }) {
         </div>
         <div className="hb-row">
           {on ? (<><button className="hb-btn" onClick={test}>Test</button><button className="hb-btn" onClick={() => setOpen(!open)}>Choose</button><button className="hb-btn" disabled={busy} onClick={turnOff}>Turn off</button></>)
-            : <button className="hb-btn primary" disabled={busy || !supported || (isIos && !standalone)} onClick={turnOn}>Turn on</button>}
+            : <>{anyOn && <button className="hb-btn" onClick={() => setOpen(!open)} title="Which alerts and quiet hours (for all your devices)">Choose</button>}
+                <button className="hb-btn primary" disabled={busy || !supported || (isIos && !standalone)} onClick={turnOn}>Turn on</button></>}
         </div>
       </div>
       {!supported && <div className="hb-msg err">This browser can't show app notifications. Use Chrome / Edge / Safari 16.4+.</div>}
       {supported && isIos && !standalone && !on && <div className="hb-msg">iPhone: tap Share → <b>Add to Home Screen</b>, open the journal from that icon, then tap Turn on (Apple only allows notifications for home-screen apps).</div>}
-      {on && open && (
+      {(on || anyOn) && open && (
         <div className="np-choose">
           {chk('news', 'Big scheduled releases (CPI, jobs, Fed…)')}
           <label className="np-chk">Warn me <select value={s.lead_min} onChange={e => save({ lead_min: Number(e.target.value) })}>{[10, 15, 30, 60].map(m => <option key={m} value={m}>{m} min</option>)}</select> before <span className="hb-dim">(arrives {s.lead_min}–{Math.max(0, s.lead_min - 10)} min before: checks run every 10 min)</span></label>
