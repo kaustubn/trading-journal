@@ -114,3 +114,20 @@ test('a gap through a buy limit fills at the (better) open; crossing mid-minute 
   assert.equal(eng.position!.entry, 19980);
   assert.equal(eng.position!.stop, 19960);
 });
+
+test('an entry that fills and runs through its stop in the same minute is stopped out in that minute (step mode)', async () => {
+  const data = bars();
+  // down minute: opens 20000, falls to 19965 (through the 19990 limit AND its 19970 stop), closes back at 19988
+  data[1006] = { ...data[1006], open: 20000, high: 20001, low: 19965, close: 19988 };
+  data[1007] = { ...data[1007], open: 19988, high: 19995, low: 19985, close: 19990 };   // never trades at the stop again
+  for (let i = 1008; i < data.length; i++) data[i] = { ...data[i], open: 19990, high: 19991, low: 19989, close: 19990 };
+  const { eng, closed } = engine(data);
+  await eng.start(START);
+  eng.placeOrder({ ...order, type: 'limit', price: 19990 });
+  for (let i = 0; i < 8; i++) await eng.stepForward();
+  assert.equal(eng.position, null, 'stopped out, not left open after the stop traded');
+  assert.equal(closed.length, 1);
+  assert.equal(closed[0].reason, 'stop');
+  assert.equal(closed[0].exit, 19970);
+  assert.equal(closed[0].pnl, -400);
+});
