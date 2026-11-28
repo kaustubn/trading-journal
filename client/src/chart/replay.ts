@@ -386,6 +386,15 @@ export class ReplayEngine {
           this.pending = this.pending.filter(o => o.id !== hit.id);
           const fill = fillPrice(hit, px, s === 0);
           this.openAt(hit, fill, k.timestamp + (s + 1) * 1000, k.timestamp);
+          // the rest of the entry minute: a stop or target it reaches counts now (the bar check below skips the
+          // entry minute, so a fill that ran straight through its stop would otherwise be left open)
+          const pos = this.position as Position | null;
+          for (let j = s + 1; pos && this.position && j < path.length; j++) {
+            const q = path[j], long = pos.side === 'long';
+            const t = k.timestamp + (j + 1) * 1000;
+            if (long ? q <= pos.stop : q >= pos.stop) this.closePosition(pos.stop, t, 'stop');
+            else if (long ? q >= pos.target : q <= pos.target) this.closePosition(pos.target, t, 'target');
+          }
         }
       }
     }
