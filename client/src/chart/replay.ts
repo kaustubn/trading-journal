@@ -142,12 +142,32 @@ function fillOn(p: Position, k: KLineData): { price: number; reason: ExitReason 
   return null;
 }
 
+/**
+ * The entry minute of a working order: what the rest of the fill's own 1-minute bar does to the new position.
+ * A 1-minute bar can't say whether the stop or the target came first, so a stop inside the bar's range always
+ * wins (conservative, as on every later bar). A target counts only when the stop is outside the range and the
+ * price path reaches the target after the fill. `sec` is the second of the minute the exit is booked at.
+ * Used by step mode and live mode alike, so both score the same trade the same way.
+ */
+export function entryMinuteExit(p: Pick<Position, 'side' | 'stop' | 'target'>, k: KLineData, path: number[], fillSec: number): { price: number; reason: ExitReason; sec: number } | null {
+  const long = p.side === 'long';
+  if (long ? k.low <= p.stop : k.high >= p.stop) {
+    let sec = path.length - 1;
+    for (let j = fillSec + 1; j < path.length; j++) if (long ? path[j] <= p.stop : path[j] >= p.stop) { sec = j; break; }
+    return { price: p.stop, reason: 'stop', sec };
+  }
+  for (let j = fillSec + 1; j < path.length; j++) if (long ? path[j] >= p.target : path[j] <= p.target) return { price: p.target, reason: 'target', sec: j };
+  return null;
+}
+
 export class ReplayEngine {
   active = false;
   cursor = 0;              // start time of the last revealed 1-minute bar
   playing = false;
   speed = 2;               // steps per second
   stepMode: StepMode = 'bar';
+  /** live mode: how the entry minute of a working-order fill ends (decided at the fill, booked at its second) */
+  private entryPlan: { minute: number; exit: ReturnType<typeof entryMinuteExit> } | null = null;
   busy = false;            // a step or a data fetch is running
   ended = false;           // no more data after the cursor
   message = '';
@@ -304,11 +324,19 @@ export class ReplayEngine {
         this.pending = this.pending.filter(o => o.id !== hit.id);
         const fill = fillPrice(hit, px, this.part?.s === 0);
         this.openAt(hit, fill, t, minute);
+        if (this.part && this.position) this.entryPlan = { minute, exit: entryMinuteExit(this.position, this.part.k, this.part.path, this.part.s) };
         return;
       }
     }
     const pos = this.position;
     if (!pos || t <= pos.entryTime) return;
+    // the fill's own minute: the shared entry-minute rule decides (same result as step mode)
+    const plan = this.entryPlan;
+    if (plan && this.part && plan.minute === this.part.k.timestamp) {
+      if (plan.exit && this.part.s >= plan.exit.sec) { this.entryPlan = null; this.closePosition(plan.exit.price, t, plan.exit.reason); }
+      return;
+    }
+    this.entryPlan = null;
     if (pos.side === 'long') {
       if (px <= pos.stop) this.closePosition(this.part?.s === 0 ? Math.min(px, pos.stop) : pos.stop, t, 'stop');   // a gap at the open fills at the open
       else if (px >= pos.target) this.closePosition(this.part?.s === 0 ? Math.max(px, pos.target) : pos.target, t, 'target');
@@ -386,15 +414,10 @@ export class ReplayEngine {
           this.pending = this.pending.filter(o => o.id !== hit.id);
           const fill = fillPrice(hit, px, s === 0);
           this.openAt(hit, fill, k.timestamp + (s + 1) * 1000, k.timestamp);
-          // the rest of the entry minute: a stop or target it reaches counts now (the bar check below skips the
-          // entry minute, so a fill that ran straight through its stop would otherwise be left open)
+          // the rest of the entry minute (the bar check below skips it): the shared entry-minute rule decides
           const pos = this.position as Position | null;
-          for (let j = s + 1; pos && this.position && j < path.length; j++) {
-            const q = path[j], long = pos.side === 'long';
-            const t = k.timestamp + (j + 1) * 1000;
-            if (long ? q <= pos.stop : q >= pos.stop) this.closePosition(pos.stop, t, 'stop');
-            else if (long ? q >= pos.target : q <= pos.target) this.closePosition(pos.target, t, 'target');
-          }
+          const ex = pos && entryMinuteExit(pos, k, path, s);
+          if (ex) this.closePosition(ex.price, k.timestamp + (ex.sec + 1) * 1000, ex.reason);
         }
       }
     }
@@ -631,6 +654,7 @@ export class ReplayEngine {
   private closePosition(exit: number, exitTime: number, reason: ExitReason) {
     const p = this.position!;
     this.position = null;
+    this.entryPlan = null;
     // with partial exits / adds: the journal gets the total size, average entry and average exit
     const eq = p.entryQty ?? p.qty, es = p.entrySum ?? p.entry * p.qty;
     const xq = (p.exitQty ?? 0) + p.qty, xs = (p.exitSum ?? 0) + p.qty * exit;
