@@ -131,3 +131,48 @@ test('an entry that fills and runs through its stop in the same minute is stoppe
   assert.equal(closed[0].exit, 19970);
   assert.equal(closed[0].pnl, -400);
 });
+
+/** Rising market after the start: +4.25 pts a minute (opens and closes on the tick grid). */
+function rising() {
+  const data = bars();
+  for (let i = 1001; i < data.length; i++) {
+    const c = 20000 + (i - 1000) * 4.25;
+    data[i] = { ...data[i], open: c - 4.25, high: c + 0.25, low: c - 4.5, close: c };
+  }
+  return data;
+}
+
+test('scale in, scale out, close: the saved trade has the exact P&L, average entry and average exit', async () => {
+  const { eng, closed } = engine(rising());
+  await eng.start(START);
+  assert.equal(eng.open({ ...order, target: 10 }), null);           // long 1 @ 20000, stop 19980, target far away
+  await eng.stepForward();                                          // 20004.25
+  assert.equal(eng.scaleIn(1), null);
+  assert.equal(eng.position!.qty, 2);
+  assert.equal(eng.position!.entry, 20002.13);                      // average shown rounded to cents
+  await eng.stepForward();                                          // 20008.5
+  assert.equal(eng.scaleOut(1), null);
+  assert.equal(eng.position!.qty, 1);
+  await eng.stepForward();                                          // 20012.75
+  eng.closeAtMarket();
+  assert.equal(closed.length, 1);
+  const t = closed[0];
+  assert.equal(t.qty, 2);
+  assert.equal(t.entry, 20002.13);
+  assert.equal(t.exit, 20010.63);
+  // (20008.5 + 20012.75) - (20000 + 20004.25) = 17 pts x $20 = $340
+  assert.equal(t.pnl, 340);
+  assert.equal(t.reason, 'manual');
+});
+
+test('break-even after a scale-in never sits on the losing side of the average entry', async () => {
+  const { eng } = engine(rising());
+  await eng.start(START);
+  eng.open({ ...order, target: 10 });                               // 1 @ 20000
+  await eng.stepForward();
+  eng.scaleIn(2);                                                   // + 2 @ 20004.25 -> average 20002.833
+  await eng.stepForward();
+  assert.equal(eng.breakEven(), null);
+  assert.ok(eng.position!.stop >= 20002.8333, `stop ${eng.position!.stop} is below the average entry`);
+  assert.equal(eng.position!.stop, 20003);                          // the next tick up, not the nearest (20002.75)
+});
