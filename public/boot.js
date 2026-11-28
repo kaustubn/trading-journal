@@ -36,3 +36,40 @@ if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(function () {});
   });
 }
+
+// New version check (2026-11-28). The installed app can stay open for days and only loads a new
+// version when it is closed and opened again. When the app comes back on screen, ask the server
+// which bundle is current; if it differs, show a small "tap to update" bar. Never reload on its own:
+// a replay or a half-filled form would be lost.
+(function () {
+  var busy = false, last = 0, shown = false;
+  function loaded() {
+    var s = document.querySelector('script[src*="/assets/index-"]');
+    var m = s && s.getAttribute('src').match(/index-[A-Za-z0-9_-]+\.js/);
+    return m ? m[0] : null;
+  }
+  function bar() {
+    if (shown) return;
+    shown = true;
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'New version ready - tap to update';
+    b.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:2147483647;' +
+      'background:#5b6cff;color:#fff;border:0;border-radius:20px;padding:10px 18px;white-space:nowrap;font:600 14px system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.4)';
+    b.addEventListener('click', function () { location.reload(); });
+    document.body.appendChild(b);
+  }
+  function check() {
+    var have = loaded();
+    if (!have || busy || shown || Date.now() - last < 60000) return;
+    busy = true; last = Date.now();
+    // ?vcheck: the service worker lets this request through to the server (never from its cache)
+    fetch('/?vcheck=1', { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (html) {
+      var m = html.match(/index-[A-Za-z0-9_-]+\.js/);
+      if (m && m[0] !== have) bar();
+    }).catch(function () {}).then(function () { busy = false; });
+  }
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') check(); });
+  window.addEventListener('focus', check);
+  setInterval(check, 30 * 60000);
+})();
