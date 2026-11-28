@@ -260,6 +260,17 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    // Quiet hours (2026-11-28): no market news pings at night. On by default, 22:00-05:00 BC (fixed UTC-7).
+    // Rule-break and prop warnings still go out (they come from the user's own trading). Additive only.
+    id: '012_alert_quiet_hours',
+    sql: `
+      ALTER TABLE alert_settings ADD COLUMN IF NOT EXISTS quiet_on BOOLEAN NOT NULL DEFAULT true;
+      ALTER TABLE alert_settings ADD COLUMN IF NOT EXISTS quiet_from CHAR(5) NOT NULL DEFAULT '22:00';
+      ALTER TABLE alert_settings ADD COLUMN IF NOT EXISTS quiet_to CHAR(5) NOT NULL DEFAULT '05:00';
+      ALTER TABLE alert_settings ADD COLUMN IF NOT EXISTS quiet_tz VARCHAR(40) NOT NULL DEFAULT 'BC';
+    `,
+  },
 ];
 
 export async function runMigrations(client: PoolClient, list: Migration[] = MIGRATIONS): Promise<string[]> {

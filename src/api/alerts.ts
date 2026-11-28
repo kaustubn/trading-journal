@@ -7,6 +7,7 @@ import { verifyToken } from '../middleware/auth';
 import { encrypt, decrypt } from '../utils/crypto';
 import { sendTelegram, tickAll, briefText, AlertUser, alertSettingsChanged } from '../services/alertsEngine';
 import { publicKey, subscribe, unsubscribe, devices, pushUser } from '../services/webPush';
+import { TIME_RE, validTz } from '../shared/quietHours';
 
 const router = Router();
 const fail = (res: Response, where: string, e: unknown) => { console.error(`[alerts] ${where}`, (e as Error).message); res.status(500).json({ error: (e as Error).message || 'Server error' }); };
@@ -28,8 +29,9 @@ const publicView = (x: any) => x ? {
   enabled: x.enabled, hasToken: !!x.telegram_token, chat: x.telegram_chat, account_id: x.account_id,
   news: x.news, earnings: x.earnings, rules: x.rules, prop: x.prop, brief: x.brief, lead_min: x.lead_min,
   push_enabled: !!x.push_enabled, headlines: x.headlines !== false, bigmove: x.bigmove !== false, bigmove_pct: Number(x.bigmove_pct ?? 0.6),
+  quiet_on: x.quiet_on !== false, quiet_from: String(x.quiet_from ?? '22:00').trim(), quiet_to: String(x.quiet_to ?? '05:00').trim(), quiet_tz: x.quiet_tz || 'BC',
 } : { enabled: false, hasToken: false, chat: null, account_id: null, news: true, earnings: true, rules: true, prop: true, brief: true, lead_min: 15,
-  push_enabled: false, headlines: true, bigmove: true, bigmove_pct: 0.6 };
+  push_enabled: false, headlines: true, bigmove: true, bigmove_pct: 0.6, quiet_on: true, quiet_from: '22:00', quiet_to: '05:00', quiet_tz: 'BC' };
 
 router.get('/settings', async (req: Request, res: Response) => {
   try { res.json({ settings: publicView(await settingsOf(req.userId!)) }); } catch (e) { fail(res, 'settings', e); }
@@ -55,14 +57,18 @@ router.put('/settings', async (req: Request, res: Response) => {
     const pct = Number(b.bigmove_pct ?? prev?.bigmove_pct ?? 0.6);
     if (!(pct >= 0.2 && pct <= 5)) return res.status(400).json({ error: 'Fast-move alert: 0.2% to 5%.' });
     const flag = (k: string, def: boolean) => (typeof b[k] === 'boolean' ? b[k] : prev?.[k] ?? def);
+    const qFrom = String(b.quiet_from ?? prev?.quiet_from ?? '22:00').trim(), qTo = String(b.quiet_to ?? prev?.quiet_to ?? '05:00').trim();
+    const qTz = String(b.quiet_tz ?? prev?.quiet_tz ?? 'BC');
+    if (!TIME_RE.test(qFrom) || !TIME_RE.test(qTo)) return res.status(400).json({ error: 'Quiet hours: times like 22:00 and 05:00.' });
+    if (!validTz(qTz)) return res.status(400).json({ error: 'Quiet hours: unknown time zone.' });
     await pool.query(
       `INSERT INTO alert_settings (user_id, telegram_token, telegram_chat, enabled, account_id, news, earnings, rules, prop, brief, lead_min,
-         push_enabled, headlines, bigmove, bigmove_pct, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
+         push_enabled, headlines, bigmove, bigmove_pct, quiet_on, quiet_from, quiet_to, quiet_tz, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,NOW())
        ON CONFLICT (user_id) DO UPDATE SET telegram_token=$2, telegram_chat=$3, enabled=$4, account_id=$5, news=$6, earnings=$7, rules=$8, prop=$9, brief=$10, lead_min=$11,
-         push_enabled=$12, headlines=$13, bigmove=$14, bigmove_pct=$15, updated_at=NOW()`,
+         push_enabled=$12, headlines=$13, bigmove=$14, bigmove_pct=$15, quiet_on=$16, quiet_from=$17, quiet_to=$18, quiet_tz=$19, updated_at=NOW()`,
       [req.userId, enc, chat || null, !!b.enabled && !!enc && !!chat, acc, b.news !== false, b.earnings !== false, b.rules !== false, b.prop !== false, b.brief !== false, lead,
-        flag('push_enabled', false), flag('headlines', true), flag('bigmove', true), pct]);
+        flag('push_enabled', false), flag('headlines', true), flag('bigmove', true), pct, flag('quiet_on', true), qFrom, qTo, qTz]);
     alertSettingsChanged();
     res.json({ settings: publicView(await settingsOf(req.userId!)) });
   } catch (e) { fail(res, 'settings put', e); }
