@@ -596,8 +596,11 @@ export class ReplayEngine {
   breakEven(): string | null {
     const p = this.position, price = this.price;
     if (!p || price === null) return 'No open position.';
-    const be = toTick(p.entry);
     const dir = p.side === 'long' ? 1 : -1;
+    // exact average (p.entry is rounded to cents), rounded to the tick on the winning side: a long's
+    // break-even stop is never below the average entry, a short's never above it
+    const avg = p.entrySum != null && p.entryQty ? p.entrySum / p.entryQty : p.entry;
+    const be = dir > 0 ? Math.ceil(avg / TICK - 1e-9) * TICK : Math.floor(avg / TICK + 1e-9) * TICK;
     if ((price - be) * dir <= 0) return 'Price is not past your entry yet — break-even would stop you out now.';
     p.stop = be;
     this.message = `Stop moved to break-even (${be})`;
