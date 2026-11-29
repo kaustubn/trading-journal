@@ -5,6 +5,7 @@ import { requireAdmin } from '../middleware/admin';
 import { SYMBOLS, Timeframe, validTimeframe, getBars, getMeta, getLevels } from '../bars/store';
 import { parseBarsCsv, insertBars, updateFromDatabento, maybeAutoUpdate, updateStatus, liveTick } from '../bars/ingest';
 import * as footprint from '../bars/footprint';
+import { parseFredVix, VixRow } from '../shared/vixDaily';
 
 const router = Router();
 router.use(verifyToken, requireAdmin);
@@ -238,6 +239,30 @@ router.post('/upload', async (req: Request, res: Response) => {
   } catch (e: any) {
     console.error('[bars/upload]', e.message);
     res.status(500).json({ error: 'Failed to store the uploaded bars' });
+  }
+});
+
+// GET /api/bars/vix -> { rows: [[YYYY-MM-DD, close], ...] } daily VIX close since 2021 (St. Louis Fed VIXCLS).
+// Kept in memory for 6 hours (no database rows, no Neon traffic); a stale copy is served if FRED is down.
+let vixCache: { at: number; rows: VixRow[] } = { at: 0, rows: [] };
+router.get('/vix', async (_req: Request, res: Response) => {
+  try {
+    if (Date.now() - vixCache.at > 6 * 3600000) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 15000);
+      try {
+        const r = await fetch('https://fred.stlouisfed.org/graph/fredgraph.csv?id=VIXCLS&cosd=2021-01-01',
+          { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; trading-journal/1.0)' }, signal: ctl.signal });
+        if (!r.ok) throw new Error(`FRED HTTP ${r.status}`);
+        const rows = parseFredVix(await r.text());
+        if (rows.length) vixCache = { at: Date.now(), rows };
+      } finally { clearTimeout(timer); }
+    }
+    res.json({ source: 'St. Louis Fed, series VIXCLS (Cboe VIX daily close)', rows: vixCache.rows });
+  } catch (e: any) {
+    console.error('[bars/vix]', e.message);
+    if (vixCache.rows.length) return res.json({ source: 'St. Louis Fed, series VIXCLS (cached)', rows: vixCache.rows, stale: true });
+    res.status(502).json({ error: 'Could not load the daily VIX right now' });
   }
 });
 

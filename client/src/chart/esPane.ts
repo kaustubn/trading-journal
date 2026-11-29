@@ -5,6 +5,7 @@
 // is set by MarketChart's replay hooks, like the footprint's.
 import axios from 'axios';
 import { registerIndicator, KLineData } from 'klinecharts';
+import { vixAt, vixRegime, VixRow } from '../../../src/shared/vixDaily';
 
 type Row = [number, number, number, number, number, number];   // [t, o, h, l, c, v]
 const cache = new Map<string, Map<number, Row>>();                // `${tf}|${rth}` -> bar start -> bar
@@ -16,6 +17,17 @@ let version = 0;
 const listeners = new Set<() => void>();
 
 export const esVersion = () => version;
+
+// daily VIX close (regime label in the legend), loaded once per page; see src/shared/vixDaily.ts
+let vixRows: VixRow[] = [];
+let vixAsked = 0;
+function ensureVix() {
+  if (vixRows.length || Date.now() - vixAsked < 5 * 60000) return;
+  vixAsked = Date.now();
+  const token = (() => { try { return localStorage.getItem('token'); } catch { return null; } })();
+  axios.get<{ rows: VixRow[] }>('/api/bars/vix', { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+    .then(r => { vixRows = r.data.rows ?? []; version++; listeners.forEach(f => f()); }).catch(() => {});
+}
 export function onEs(f: () => void) { listeners.add(f); return () => { listeners.delete(f); }; }
 /** Replay: hide ES bars that end after this time (null = live, show everything). */
 export function setEsCutoff(ms: number | null) { cutoff = ms; }
@@ -109,6 +121,7 @@ export function registerEsPane() {
       const win = Math.max(5, Math.min(500, Number(indicator.calcParams[0]) || 30));
       if (!dataList.length) return [];
       ensure(tf, rth, dataList[0].timestamp, dataList[dataList.length - 1].timestamp + tf * 60000);
+      ensureVix();
       const m = cache.get(keyOf(tf, rth));
       const span = (tf === 1440 ? 5 * 3600000 : tf * 60000);     // a daily bar is stamped at noon, ends ~5 h later
       const es = dataList.map(k => {
@@ -117,7 +130,7 @@ export function registerEsPane() {
       });
       return esPoints(dataList, es, win);
     },
-    createTooltipDataSource: ({ indicator, crosshair }) => {
+    createTooltipDataSource: ({ chart, indicator, crosshair }) => {
       const res = indicator.result as EsPoint[];
       const i = crosshair?.dataIndex ?? res.length - 1;
       const p = res[i] ?? {};
@@ -126,6 +139,12 @@ export function registerEsPane() {
         { title: 'ES: ', value: fmt(p.es) },
         { title: `Corr(${indicator.calcParams[0]}): `, value: p.corr == null ? '–' : p.corr.toFixed(2) },
       ];
+      const bar = chart.getDataList()[i];
+      if (bar && vixRows.length) {
+        const at = cutoff != null ? Math.min(bar.timestamp, cutoff) : bar.timestamp;   // replay: nothing after the revealed minute
+        const v = vixAt(vixRows, at);
+        if (v) legends.push({ title: 'VIX (last close): ', value: `${v.close.toFixed(2)} ${vixRegime(v.close)}` });
+      }
       if (p.bear != null) legends.push({ title: 'SMT: ', value: 'new high not confirmed' });
       if (p.bull != null) legends.push({ title: 'SMT: ', value: 'new low not confirmed' });
       const none = res.length > 0 && res.every(r => r.es == null);
