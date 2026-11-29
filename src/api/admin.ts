@@ -116,13 +116,14 @@ router.get('/stats', async (req: Request, res: Response) => {
 });
 
 // Broker distribution
+// accounts has no equity column (the old SUM(equity) made this route a 500 since it was written)
 router.get('/brokers', async (req: Request, res: Response) => {
   try {
     if (!await isAdmin(req.userId || 0)) return res.status(403).json({ error: 'Admin only' });
 
     const result = await pool.query(`
-      SELECT broker, COUNT(*) as accounts, COUNT(DISTINCT user_id) as users,
-      SUM(COALESCE(equity, 0)) as equity FROM accounts GROUP BY broker
+      SELECT broker, COUNT(*)::int AS accounts, COUNT(DISTINCT user_id)::int AS users
+      FROM accounts GROUP BY broker ORDER BY accounts DESC
     `);
 
     res.json({ brokers: result.rows });
