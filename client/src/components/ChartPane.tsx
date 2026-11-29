@@ -1,3 +1,4 @@
+import { onEs, esVersion } from '../chart/esPane';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { init, dispose } from 'klinecharts';
@@ -66,6 +67,12 @@ export default function ChartPane({ index, tf, s, active, ws, onActivate }: Prop
   const rootRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<Chart | null>(null);
+  // ES pane: its bars load after the first calculation; recalc it when they arrive
+  useEffect(() => onEs(() => {
+    const chart = chartRef.current;
+    const ind = chart?.getIndicators({ name: 'JC_ES' })[0] as { extendData?: Record<string, unknown> } | undefined;
+    if (chart && ind) chart.overrideIndicator({ name: 'JC_ES', extendData: { ...(ind.extendData ?? {}), v: esVersion() } });
+  }), []);
   const ctlRef = useRef<DrawingController | null>(null);
   const viewRef = useRef<ReplayView | null>(null);
   const barCbRef = useRef<((k: KLineData) => void) | null>(null);

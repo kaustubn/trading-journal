@@ -8,7 +8,7 @@ import pool from '../db';
 //                tf 61   = hourly, RTH only (:30)      tf 1441 = daily, RTH only
 // Tables are created in src/db/index.ts (initializeDB).
 
-export const SYMBOLS: Record<string, number> = { NQ: 1 };
+export const SYMBOLS: Record<string, number> = { NQ: 1, ES: 2 };   // ES: E-mini S&P 500 (added 2026-11-28, correlation pane)
 export const TIMEFRAMES = [1, 3, 5, 15, 30, 60, 240, 1440] as const; // the buttons; any minutes < 1440 work
 export type Timeframe = number;
 export const validTimeframe = (n: number) => Number.isInteger(n) && ((n >= 1 && n < 1440) || n === 1440);

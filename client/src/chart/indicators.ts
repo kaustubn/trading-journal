@@ -9,6 +9,7 @@ import { registerNqSys } from './nqsys';
 import { registerPhases } from './patterns';
 import { registerProfiles } from './profiles';
 import { registerFootprint } from './footprint';
+import { registerEsPane } from './esPane';
 import { registerVa80 } from './va80';
 import { registerPriceAction } from './priceAction';
 import { registerChartPatterns } from './chartPatterns';
@@ -76,6 +77,7 @@ export function registerChartIndicators() {
   registerPhases();
   registerProfiles();
   registerFootprint();
+  registerEsPane();
   registerVa80();
   registerPriceAction();
   registerChartPatterns();

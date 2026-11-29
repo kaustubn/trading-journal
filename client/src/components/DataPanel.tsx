@@ -19,6 +19,7 @@ export default function DataPanel({ token, meta, clock, onChanged, onClose }: {
 }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [busy, setBusy] = useState<'' | 'update' | 'upload'>('');
+  const [upSym, setUpSym] = useState<'NQ' | 'ES'>('NQ');   // which market the uploaded CSV holds
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const auth = { headers: { Authorization: `Bearer ${token}` } };
 
@@ -44,9 +45,9 @@ export default function DataPanel({ token, meta, clock, onChanged, onClose }: {
     try {
       const csv = await readFile(file);
       if (!csv.trim()) throw new Error(`"${file.name}" is empty.`);
-      const r = await axios.post('/api/bars/upload', { csv }, auth);
+      const r = await axios.post('/api/bars/upload', { csv, symbol: upSym }, auth);
       const d = r.data;
-      setMsg({ ok: true, text: `${file.name}: ${d.rows.toLocaleString('en-US')} bars read, ${d.inserted.toLocaleString('en-US')} new, ${d.alreadyStored.toLocaleString('en-US')} already stored${d.bad ? `, ${d.bad} unreadable rows skipped` : ''}.` });
+      setMsg({ ok: true, text: `${file.name} (${d.symbol ?? upSym}): ${d.rows.toLocaleString('en-US')} bars read, ${d.inserted.toLocaleString('en-US')} new, ${d.alreadyStored.toLocaleString('en-US')} already stored${d.bad ? `, ${d.bad} unreadable rows skipped` : ''}.` });
       if (d.inserted > 0) onChanged();
     } catch (e: any) {
       const d = e?.response?.data;
@@ -88,8 +89,14 @@ export default function DataPanel({ token, meta, clock, onChanged, onClose }: {
       <div className="mc-data-section">
         <div className="mc-notes-label">Upload bars CSV</div>
         <div className="mc-hint">Columns ts_utc, open, high, low, close, volume, symbol (UTC, 1-minute) — or a Databento ohlcv-1m CSV. Minutes already stored are skipped.</div>
+        <label className="mc-row" title="ES feeds the 'ES (S&P 500)' indicator pane under the NQ chart">Market
+          <select className="mc-input" value={upSym} disabled={!!busy} onChange={e => setUpSym(e.target.value === 'ES' ? 'ES' : 'NQ')}>
+            <option value="NQ">NQ (Nasdaq-100 futures)</option>
+            <option value="ES">ES (S&amp;P 500 futures)</option>
+          </select>
+        </label>
         <label className={`mc-btn mc-wide-btn${busy ? ' mc-disabled' : ''}`}>
-          {busy === 'upload' ? 'Uploading…' : 'Choose CSV file…'}
+          {busy === 'upload' ? 'Uploading…' : `Choose ${upSym} CSV file…`}
           <input type="file" accept=".csv,text/csv" hidden disabled={!!busy}
             onChange={e => { upload(e.target.files?.[0]); e.target.value = ''; }} />
         </label>

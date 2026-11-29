@@ -1,4 +1,5 @@
 // Shared definitions for the market chart workspace and its chart windows.
+import { esVersion } from './esPane';
 import { ChartAlert, cleanAlerts } from './alerts';
 import { CPAT_DEFAULT, sanitizeCpat } from './chartPatterns';
 import { CNDL_DEFAULT, sanitizeCndl } from './candlePatterns';
@@ -46,7 +47,7 @@ export function barEnd(key: number, tf: number, rth: boolean): number {
 }
 
 // ---------- indicators ----------
-export type IndKey = 'NQSYS' | 'PHASES' | 'EMA' | 'SMA' | 'VWAP' | 'SVP' | 'VRVP' | 'FP' | 'VA80' | 'PA' | 'CPAT' | 'CNDL' | 'BOLL' | 'VOL' | 'RSI' | 'ATR' | 'MACD';
+export type IndKey = 'NQSYS' | 'PHASES' | 'EMA' | 'SMA' | 'VWAP' | 'SVP' | 'VRVP' | 'FP' | 'VA80' | 'PA' | 'CPAT' | 'CNDL' | 'BOLL' | 'VOL' | 'RSI' | 'ATR' | 'MACD' | 'ES';
 export interface IndDef { label: string; name: string; main: boolean; def: number[]; hint: string; min: number; max: number; }
 export const INDS: Record<IndKey, IndDef> = {
   PHASES: { label: 'Smart money phases & patterns', name: 'JC_PHASES', main: true, def: [], hint: 'Accumulation / markup / distribution / markdown, springs, upthrusts, sweeps, breaks of structure, key candles', min: 0, max: 0 },
@@ -66,6 +67,7 @@ export const INDS: Record<IndKey, IndDef> = {
   RSI: { label: 'RSI', name: 'RSI', main: false, def: [14], hint: 'Period', min: 1, max: 1 },
   ATR: { label: 'ATR', name: 'JC_ATR', main: false, def: [14], hint: 'Period', min: 1, max: 1 },
   MACD: { label: 'MACD', name: 'MACD', main: false, def: [12, 26, 9], hint: 'Fast, slow, signal', min: 3, max: 3 },
+  ES: { label: 'ES (S&P 500): correlation + SMT divergence', name: 'JC_ES', main: false, def: [30], hint: 'Correlation window in bars. Red / green dots: NQ or ES made a new 20-bar high / low and the other did not (SMT). Replay shows finished ES bars only.', min: 1, max: 1 },
 };
 export const IND_KEYS = Object.keys(INDS) as IndKey[];
 
@@ -190,7 +192,7 @@ export function syncIndicators(chart: Chart, s: Settings, tf: number) {
       const b = cfg.bars ?? (s.look === 'tv' ? VOL_BARS_TV : VOL_BARS_STD);
       styles.bars = [{ upColor: b.up, downColor: b.down, noChangeColor: b.up, style: 'fill' }];
     }
-    const spec = { name: def.name, paneId, calcParams: cfg.params, visible: !cfg.hidden, styles, extendData: { tfMin: tf, style: cfg.nq, opts: cfg.opts } };
+    const spec = { name: def.name, paneId, calcParams: cfg.params, visible: !cfg.hidden, styles, extendData: { tfMin: tf, style: cfg.nq, opts: cfg.opts, rth: s.rth, v: key === 'ES' ? esVersion() : undefined } };
     if (cfg.on && !exists) chart.createIndicator(spec, def.main);
     else if (cfg.on) chart.overrideIndicator(spec);
     else if (exists) chart.removeIndicator({ name: def.name });

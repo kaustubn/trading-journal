@@ -3,6 +3,7 @@ import axios from 'axios';
 import { Clock, TZ, wallToUtc, fmtWall, utcLabel, sessionDay, etOffset } from '../chart/time';
 import FootprintBar from './FootprintBar';
 import { setFootprintCutoff } from '../chart/footprint';
+import { setEsCutoff } from '../chart/esPane';
 import DayNotes from './DayNotes';
 import DataPanel from './DataPanel';
 import ChartPane, { Workspace } from './ChartPane';
@@ -145,9 +146,9 @@ export default function MarketChart({ token, focus }: { token: string; focus?: {
       .then(r => r.data.bars.map(toK)),
     rth: () => sRef.current.rth,
     stepTf: () => sRef.current.panes[sRef.current.active]?.tf ?? 5,
-    onReset: () => { const e = wsRef.current?.engine; setFootprintCutoff(e?.active ? e.nowMs : null); panesOf().forEach(p => p.reset()); },
-    onMinute: k => { setFootprintCutoff(k.timestamp + 60000); panesOf().forEach(p => p.onMinute(k)); checkRef.current(k.close, k.timestamp + 60000, k.high, k.low); },
-    onLive: k => { setFootprintCutoff(wsRef.current?.engine.nowMs ?? null); panesOf().forEach(p => p.onLive(k)); checkRef.current(k.close, wsRef.current?.engine.nowMs ?? k.timestamp); },
+    onReset: () => { const e = wsRef.current?.engine; setFootprintCutoff(e?.active ? e.nowMs : null); setEsCutoff(e?.active ? e.nowMs : null); panesOf().forEach(p => p.reset()); },
+    onMinute: k => { setFootprintCutoff(k.timestamp + 60000); setEsCutoff(k.timestamp + 60000); panesOf().forEach(p => p.onMinute(k)); checkRef.current(k.close, k.timestamp + 60000, k.high, k.low); },
+    onLive: k => { setFootprintCutoff(wsRef.current?.engine.nowMs ?? null); setEsCutoff(wsRef.current?.engine.nowMs ?? null); panesOf().forEach(p => p.onLive(k)); checkRef.current(k.close, wsRef.current?.engine.nowMs ?? k.timestamp); },
     onOverlays: () => panesOf().forEach(p => p.drawReplay()),
     onChange: () => setTick(n => n + 1),
     onClosed: t => { saveTradeRef.current(t); closedRef.current(t); },
@@ -420,7 +421,7 @@ export default function MarketChart({ token, focus }: { token: string; focus?: {
   };
   const exitReplay = () => {
     engine.exit();
-    setFootprintCutoff(null);
+    setFootprintCutoff(null); setEsCutoff(null);
     panesOf().forEach(p => { p.setHotkeys(true); p.reset(); });
   };
   /** A random weekday at 9:00am ET — half an hour before the New York open. */

@@ -215,7 +215,7 @@ router.get('/live', async (_req: Request, res: Response) => {
   }
 });
 
-// POST /api/bars/upload { csv } — add bars from a CSV (ts_utc,open,high,low,close,volume,symbol,
+// POST /api/bars/upload { csv, symbol? } — add bars (NQ by default, or ES) from a CSV (ts_utc,open,high,low,close,volume,symbol,
 // or Databento's ohlcv-1m CSV). Minutes already stored are left unchanged.
 router.post('/upload', async (req: Request, res: Response) => {
   try {
@@ -226,9 +226,12 @@ router.post('/upload', async (req: Request, res: Response) => {
     if (!parsed.bars.length) {
       return res.status(400).json({ error: 'No valid bars found in the file.', bad: parsed.bad, firstBad: parsed.firstBad });
     }
-    const r = await insertBars(parsed.bars, SYMBOLS.NQ);
+    const symbol = String(req.body?.symbol || 'NQ').toUpperCase();
+    const sym = SYMBOLS[symbol];
+    if (!sym) return res.status(400).json({ error: `Unknown symbol ${symbol}` });
+    const r = await insertBars(parsed.bars, sym);
     res.json({
-      rows: parsed.bars.length, inserted: r.inserted, alreadyStored: parsed.bars.length - r.inserted,
+      symbol, rows: parsed.bars.length, inserted: r.inserted, alreadyStored: parsed.bars.length - r.inserted,
       bad: parsed.bad, firstBad: parsed.firstBad, skippedSpreads: parsed.skipped,
       first: r.first, last: r.last,
     });

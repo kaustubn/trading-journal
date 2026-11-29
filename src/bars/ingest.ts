@@ -15,7 +15,7 @@ export interface Bar { ts: number; o: number; h: number; l: number; c: number; v
 
 /** NQZ6 (bar in 2026) -> 2612. The year digit resolves to the bar's year or the next one. */
 export function contractCode(symbol: string, ts: number): number {
-  const m = /^(?:[A-Z]+:)?M?NQ([FGHJKMNQUVXZ])(\d{1,2})$/i.exec(symbol.trim());
+  const m = /^(?:[A-Z]+:)?M?(?:NQ|ES)([FGHJKMNQUVXZ])(\d{1,2})$/i.exec(symbol.trim());
   if (!m) return 0;
   const month = MONTHS[m[1].toUpperCase()];
   const year = new Date(ts).getUTCFullYear();
@@ -111,7 +111,8 @@ export async function insertBars(bars: Bar[], sym = 1): Promise<{ inserted: numb
        chunk.map(b => b.c), chunk.map(b => b.v), chunk.map(() => sym), chunk.map(b => b.contract)]);
     inserted += r.rowCount || 0;
   }
-  const first = Math.min(...bars.map(b => b.ts)), last = Math.max(...bars.map(b => b.ts));
+  // reduce, not Math.min(...list): spreading a very large upload into arguments overflows the stack
+  const first = bars.reduce((m, b) => Math.min(m, b.ts), Infinity), last = bars.reduce((m, b) => Math.max(m, b.ts), -Infinity);
   if (inserted > 0) await rebuildAgg(sym, new Date(first));
   clearMetaCache();
   return { inserted, first, last };
