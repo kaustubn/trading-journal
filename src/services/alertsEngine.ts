@@ -1,5 +1,5 @@
 // Alerts by Telegram and / or app notifications (Web Push). The journal runs on a free Render plan that sleeps, so nothing here runs on a timer: an outside
-// scheduler (GitHub Actions, .github/workflows/alerts-tick.yml) calls GET /api/alerts/tick every 10 minutes on US
+// scheduler (GitHub Actions, .github/workflows/alerts-tick.yml) calls authenticated POST /api/alerts/tick every 10 minutes on US
 // weekdays. Each tick sends what is due and records it in alert_log, so a message is never sent twice.
 //   news   : high-impact US releases starting within lead_min minutes (official calendars, news/live.ts)
 //   headlines: a market-moving headline (scored, shared/newsFeed) first seen in the last 40 minutes
@@ -8,17 +8,19 @@
 //            VIX, discipline score
 //   rules  : a personal-rule break today (shared/habits checkRules)
 //   prop   : prop-account drawdown buffer in danger / breached, or today's loss near the daily limit
-import jwt from 'jsonwebtoken';
+import { getPropStatus } from './propStatus';
 import pool from '../db';
 import { decrypt } from '../utils/crypto';
 import { upcoming, headlines, nqFastMove } from '../news/live';
-import { getBrief } from '../news/brief';
-import { getEconomyBrief } from '../news/economyBrief';
+import { briefsOfDay } from '../news/brief';
+import type { PoolClient } from 'pg';
+import { DeliveryPartial, DeliveryRejected, DeliverySuppressed, deliverOnce as once } from './alertDelivery';
+import { PushDeliveryUnconfirmed } from './pushDestination';
 import { IMPORTANT, headlineTopic } from '../shared/newsFeed';
 import { pushUser } from './webPush';
 import { utcToNy } from '../shared/econCalendar';
 import { RULE_LABEL } from '../shared/habits';
-import { violations, accountToday, score } from './habitsData';
+import { violations, score } from './habitsData';
 import { earnings, premarket } from './marketData';
 import { isQuiet, Quiet } from '../shared/quietHours';
 
@@ -32,36 +34,75 @@ export interface AlertUser {
 export async function deliver(u: AlertUser, title: string, body: string, tag?: string): Promise<void> {
   const tasks: Promise<unknown>[] = [];
   if (u.tg !== false && u.token && u.chat) tasks.push(sendTelegram(u.token, u.chat, body ? `${title}\n${body}` : title));
-  if (u.push) tasks.push(pushUser(u.user_id, { title, body, tag }));
-  if (!tasks.length) throw new Error('no alert channel is on');
-  const res = await Promise.allSettled(tasks);
-  if (res.every(r => r.status === 'rejected')) throw (res[0] as PromiseRejectedResult).reason;
+  if (u.push) tasks.push(pushUser(u.user_id, { title, body, tag }, true).then(count => {
+    if (!count) throw new DeliveryRejected('No active notification recipient');
+  }));
+  if (!tasks.length) throw new DeliverySuppressed();
+  const results = await Promise.allSettled(tasks);
+  const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected').map(r => r.reason);
+  if (!failures.length) return;
+  if (failures.some(e => !(e instanceof DeliveryRejected || e instanceof DeliveryPartial))) throw new PushDeliveryUnconfirmed();
+  if (failures.length !== results.length || failures.some(e => e instanceof DeliveryPartial)) throw new DeliveryPartial();
+  // Retry a whole event only when every channel refused it and every refusal allows retry.
+  const delays = failures.map((error: DeliveryRejected) => error.retrySeconds);
+  const retryAfter = delays.every(delay => Number.isSafeInteger(delay) && delay > 0) ? Math.max(...delays) : 0;
+  throw new DeliveryRejected('Notification delivery failed',retryAfter);
 }
 
 export async function sendTelegram(token: string, chat: string, text: string): Promise<void> {
-  // TELEGRAM_API_BASE: local tests only (a fake Telegram server); never set on the real server
-  const r = await fetch(`${process.env.TELEGRAM_API_BASE || 'https://api.telegram.org'}/bot${token}/sendMessage`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
-  });
-  if (!r.ok) {
-    const body = await r.text().catch(() => '');
-    throw new Error(`Telegram said ${r.status}${body.includes('chat not found') ? ': chat not found (send your bot a message first, then check the chat id)' : body.includes('Unauthorized') ? ': the bot token is wrong' : ''}`);
+  try {
+    const response = await fetch(`${process.env.TELEGRAM_API_BASE || 'https://api.telegram.org'}/bot${token}/sendMessage`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect:'error', signal:AbortSignal.timeout(8000),
+      body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
+    });
+    const receipt = await response.json() as {ok?:boolean; error_code?:number; result?:{message_id?:number; chat?:{id?:number}}; parameters?:{retry_after?:number}} | null;
+    if (response.ok && receipt?.ok === true && Number.isSafeInteger(receipt.result?.message_id)
+        && (receipt.result?.message_id ?? 0) > 0 && String(receipt.result?.chat?.id) === chat) return;
+    if (receipt?.ok === false && receipt.error_code === response.status && [400,401,403,404,429].includes(response.status)) {
+      throw new DeliveryRejected('Telegram refused the notification', response.status === 429 ? (receipt.parameters?.retry_after ?? 60) : 0);
+    }
+  } catch (error) {
+    if (error instanceof DeliveryRejected) throw error;
   }
+  throw new PushDeliveryUnconfirmed();
 }
 
-const sentMem = new Set<string>();        // already sent (or already in alert_log): skip the database next time
-async function once(userId: number, key: string, send: () => Promise<void>): Promise<boolean> {
-  const mk = `${userId}|${key}`;
-  if (sentMem.has(mk)) return false;
-  if (sentMem.size > 5000) sentMem.clear();
-  sentMem.add(mk);
-  try { return await onceDb(userId, key, send); } catch (e) { sentMem.delete(mk); throw e; }
+type Category = 'news' | 'headlines' | 'bigmove' | 'brief' | 'rules' | 'prop' | 'test';
+function quietWindow(row: any): Quiet | null {
+  return row.quiet_on ? {from:String(row.quiet_from).trim(), to:String(row.quiet_to).trim(), tz:row.quiet_tz} : null;
 }
-async function onceDb(userId: number, key: string, send: () => Promise<void>): Promise<boolean> {
-  const ins = await pool.query('INSERT INTO alert_log (user_id, key) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING key', [userId, key.slice(0, 200)]);
-  if (!ins.rows.length) return false;
-  try { await send(); return true; } catch (e) { await pool.query('DELETE FROM alert_log WHERE user_id = $1 AND key = $2', [userId, key.slice(0, 200)]); throw e; }
+
+// A settings change or transfer before the lock wins. A change after the lock waits
+// until these bounded transports finish. Do not retarget a previously prepared message.
+export async function deliverScheduled(u: AlertUser, category: Category, now: number, title: string,
+    body: string, tag?: string, transport = deliver): Promise<void> {
+  let db: PoolClient | undefined;
+  let discard = false;
+  let transportStarted = false;
+  try {
+    db = await pool.connect();
+    await db.query('BEGIN');
+    await db.query("SET LOCAL lock_timeout = '2s'");
+    const settings = (await db.query('SELECT * FROM alert_settings WHERE user_id=$1 FOR SHARE',[u.user_id])).rows[0];
+    if (!settings) throw new DeliverySuppressed();
+    if (category !== 'test' && (!settings[category] || settings.account_id !== u.account_id)) throw new DeliverySuppressed();
+    if (category === 'test' && u.account_id != null && settings.account_id != null && settings.account_id !== u.account_id) throw new DeliverySuppressed();
+    if (category !== 'test' && category !== 'rules' && category !== 'prop' && isQuiet(now,quietWindow(settings))) throw new DeliverySuppressed();
+    if (u.account_id != null && !(await db.query('SELECT 1 FROM accounts WHERE user_id=$1 AND id=$2 FOR SHARE',[u.user_id,u.account_id])).rowCount)
+      throw new DeliverySuppressed();
+    const tg = !!(u.tg && settings.enabled && settings.telegram_chat === u.chat && settings.telegram_token && decrypt(settings.telegram_token) === u.token);
+    const push = !!(u.push && settings.push_enabled);
+    if (!tg && !push) throw new DeliverySuppressed();
+    transportStarted = true;
+    await transport({...u,tg,push},title,body,tag);
+    await db.query('COMMIT');
+  } catch (error) {
+    try { await db?.query('ROLLBACK'); } catch { discard = true; }
+    if (!transportStarted && !(error instanceof DeliverySuppressed)) {
+      throw new DeliveryRejected('Notification preparation unavailable',60);
+    }
+    throw error;
+  } finally { db?.release(discard); }
 }
 
 const fmt = (n: number | null | undefined, d = 2) => (n == null ? '–' : n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }));
@@ -69,7 +110,8 @@ const sgn = (n: number | null | undefined, d = 2) => (n == null ? '–' : `${n >
 
 export async function loadUsers(): Promise<AlertUser[]> {
   const r = await pool.query(`SELECT s.*, EXISTS (SELECT 1 FROM push_subs p WHERE p.user_id = s.user_id) AS has_push FROM alert_settings s
-    WHERE (s.enabled = true AND s.telegram_token IS NOT NULL AND s.telegram_chat IS NOT NULL) OR s.push_enabled = true`);
+    WHERE ((s.enabled = true AND s.telegram_token IS NOT NULL AND s.telegram_chat IS NOT NULL) OR s.push_enabled = true)
+      AND (s.account_id IS NULL OR EXISTS (SELECT FROM accounts a WHERE a.id=s.account_id AND a.user_id=s.user_id))`);
   return r.rows.map(x => {
     const tg = !!(x.enabled && x.telegram_token && x.telegram_chat);
     return { user_id: x.user_id, token: tg ? String(decrypt(x.telegram_token) ?? '') : '', chat: tg ? x.telegram_chat : '', account_id: x.account_id,
@@ -79,12 +121,48 @@ export async function loadUsers(): Promise<AlertUser[]> {
   }).filter(u => u.tg || u.push);
 }
 
-async function propStatus(userId: number, accountId: number): Promise<any> {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) return null;
-  const t = jwt.sign({ userId }, secret, { algorithm: 'HS256', expiresIn: '2m' });
-  const r = await fetch(`http://127.0.0.1:${process.env.PORT || 5000}/api/accounts/${accountId}/prop-status`, { headers: { Authorization: `Bearer ${t}` } });
-  return r.ok ? ((await r.json()) as any)?.data ?? null : null;
+export async function sendPropAlerts(u: AlertUser, now: number, sink?: typeof deliver): Promise<string[]> {
+  if (!u.prop || !u.account_id) return [];
+  const p = await getPropStatus(u.account_id,u.user_id,undefined,new Date(now));
+  if (!p) return [];
+  const sent: string[] = [];
+  if (!p.ruleVersion || !p.currentRuleApplicable || !p.attemptId) {
+    const risk=p.configuredRisk;
+    if (risk?.day) {
+    for (const [kind,room,limit] of [
+      ['daily loss',risk.dailyHeadroom,p.dailyLossLimit],['drawdown',risk.drawdownHeadroom,p.maxDrawdown]
+    ] as const) {
+      if (room===null || !(Number(limit)>0) || room>=Number(limit)/4) continue;
+      const level=room<=0?'limit reached':'low headroom';
+      const key=['configured',u.account_id,p.attemptId??'account',kind,risk.day,level].join(':');
+      const text=risk.label+' Journal '+kind+': '+level+' ('+room.toFixed(2)+' '+p.currency+' remaining).';
+      if(await once(u.user_id,key,()=>sink?sink(u,text,'',key):deliverScheduled(u,'prop',now,text,'',key)))sent.push(key);
+    }
+    }
+    if (!p.ruleVersion || !p.attemptId) return sent;
+  }
+  const prefix = ['standing',u.account_id,p.attemptId,p.ruleVersion].join(':');
+  const notices: [string,string][] = [];
+  if (p.drawdownState === 'confirmed_breach' && p.historicalBreachDay)
+    notices.push([prefix+':floor:'+p.historicalBreachDay,'Confirmed drawdown breach on '+p.historicalBreachDay+'.']);
+  if (p.currentRuleApplicable && p.dailyState === 'confirmed_breach' && p.firmToday)
+    notices.push([prefix+':daily:'+p.firmToday,'Confirmed daily loss limit breach on '+p.firmToday+'.']);
+  if (p.currentRuleApplicable && p.firmToday && p.drawdownState === 'confirmed_no_breach' && p.drawdownHeadroom !== null && p.maxDrawdown > 0 &&
+      p.drawdownHeadroom < Number(p.maxDrawdown) / 4)
+    notices.push([prefix+':floor-warning:'+p.firmToday,'Less than 25% of the verified drawdown allowance remains.']);
+  if (p.currentRuleApplicable && p.firmToday && p.dailyState === 'confirmed_no_breach' && p.dailyHeadroom !== null && p.dailyLossLimit > 0 &&
+      p.dailyHeadroom < Number(p.dailyLossLimit) / 4)
+    notices.push([prefix+':daily-warning:'+p.firmToday,'Less than 25% of the verified daily loss allowance remains.']);
+  for (const [key,title] of notices) {
+    if (await once(u.user_id,key,()=>sink ? sink(u,title,'',key) : deliverScheduled(u,'prop',now,title,'',key))) sent.push(key);
+  }
+  // Unknown standing remains visible on the account. Other categories and accounts can finish.
+  return sent;
+}
+
+async function ownsAlertAccount(u: AlertUser) {
+  const result = await pool.query('SELECT 1 FROM accounts WHERE id=$1 AND user_id=$2',[u.account_id,u.user_id]);
+  return result.rows.length === 1;
 }
 
 export async function briefText(u: AlertUser, now = Date.now()): Promise<string> {
@@ -112,7 +190,7 @@ export async function briefText(u: AlertUser, now = Date.now()): Promise<string>
     } catch { /* optional */ }
   }
   try {
-    const b = await getBrief();
+    const b = (await briefsOfDay(now - 24 * 3600000, now)).market;
     if (b) lines.push('', `📰 ${b.headline}`, ...b.next.slice(0, 2).map(x => `→ ${x}`));
   } catch { /* optional */ }
   if (u.account_id) {
@@ -125,16 +203,18 @@ export async function briefText(u: AlertUser, now = Date.now()): Promise<string>
 }
 
 /** Everything due for one user now. Returns the keys that were sent. */
-export async function tickUser(u: AlertUser, now = Date.now()): Promise<string[]> {
+export async function tickUser(u: AlertUser, now = Date.now(), sink?: typeof deliver, onCategoryFailure?: () => void): Promise<string[]> {
   const sent: string[] = [];
-  const send = (text: string, tag?: string) => () => { const [title, ...rest] = text.split('\n'); return deliver(u, title, rest.join('\n'), tag); };
+  let incomplete = false;
+  async function runCategory(work: () => Promise<void>) {
+    try { await work(); } catch { incomplete = true; onCategoryFailure?.(); }
+  }
+  const send = (category: Category, text: string, tag?: string) => () => { const [title, ...rest] = text.split('\n'); return sink ? sink(u,title,rest.join('\n'),tag) : deliverScheduled(u,category,now,title,rest.join('\n'),tag); };
   const ny = utcToNy(now);
   const weekday = ![0, 6].includes(new Date(`${ny.date}T12:00:00Z`).getUTCDay());
-  // quiet hours: skip market news (releases, headlines, fast moves, the brief) without logging them, so the
-  // brief still goes out after the window ends; rule-break and prop warnings below are never muted
-  const quiet = isQuiet(now, u.quiet);
 
-  if (u.news && !quiet) {
+  const quiet = isQuiet(now,u.quiet);
+  if (u.news && !quiet) await runCategory(async () => {
     const soon = (await upcoming(now, now + u.lead_min * 60000, false)).events.filter(e => e.impact === 'high' && e.kind !== 'earnings');
     const byTime = new Map<string, typeof soon>();
     for (const e of soon) byTime.set(e.utc, [...(byTime.get(e.utc) ?? []), e]);
@@ -144,10 +224,10 @@ export async function tickUser(u: AlertUser, now = Date.now()): Promise<string[]
       const text = [`⏰ In ${mins} min: ${list.map(e => e.title).join(', ')}`,
         `${list[0].ny_time} New York.${nq ? ` NQ usually moves about ${nq.absMed15.toFixed(0)} pts in 15 min.` : ''}`,
         list[0].why, 'Check your news blackout and open orders.'].filter(Boolean).join('\n');
-      if (await once(u.user_id, `news:${utc}`, send(text, 'news'))) sent.push(`news:${utc}`);
+      if (await once(u.user_id, `news:${utc}`, send('news', text, 'news'))) sent.push(`news:${utc}`);
     }
-  }
-  if (u.headlines && !quiet) {
+  });
+  if (u.headlines && !quiet) await runCategory(async () => {
     // newest first, one per topic per 3 hours (several stories about the same event = one alert), at most 2 a tick
     const h = (await headlines()).list.filter(x => x.score >= IMPORTANT && x.pub >= now - 40 * 60000 && x.pub <= now + 60000);
     const seen = new Set<string>(); let n = 0;
@@ -156,72 +236,57 @@ export async function tickUser(u: AlertUser, now = Date.now()): Promise<string[]
       if (seen.has(topic) || n >= 2) continue;
       seen.add(topic);
       const key = `hl:${topic}:${ny.date}:${Math.floor(Number(ny.time.slice(0, 2)) / 3)}`;
-      if (await once(u.user_id, key, send(`📰 ${x.title}\n${x.source}${x.also ? ` + ${x.also} more` : ''} · ${utcToNy(x.pub).time} New York`, 'headline'))) { sent.push(key); n++; }
+      if (await once(u.user_id, key, send('headlines', `📰 ${x.title}\n${x.source}${x.also ? ` + ${x.also} more` : ''} · ${utcToNy(x.pub).time} New York`, 'headline'))) { sent.push(key); n++; }
     }
-  }
-  if (u.bigmove && weekday && !quiet) {
+  });
+  if (u.bigmove && !quiet && weekday) await runCategory(async () => {
     const m = await nqFastMove().catch(() => null);
     if (m && Math.abs(m.pct) >= (u.bigmove_pct ?? 0.6)) {
       const [hh, mm] = ny.time.split(':').map(Number);
       const key = `move:${ny.date}:${Math.floor((hh * 60 + mm) / 30)}`;
       const top = (await headlines().catch(() => null))?.list.find(x => x.score >= IMPORTANT && x.pub >= now - 3 * 3600000);
       const text = `${m.pts > 0 ? '🚀' : '🔻'} NQ ${m.pts > 0 ? 'up' : 'down'} ${Math.abs(m.pts).toFixed(0)} pts (${m.pct > 0 ? '+' : ''}${m.pct.toFixed(2)}%) in 15 min\nNow ${fmt(m.to)}.${top ? ` Latest big headline: ${top.title}` : ''}`;
-      if (await once(u.user_id, key, send(text, 'move'))) sent.push(key);
+      if (await once(u.user_id, key, send('bigmove', text, 'move'))) sent.push(key);
     }
-  }
-  if (u.brief && weekday && !quiet && ny.time >= '07:30' && ny.time <= '09:25') {
+  });
+  if (u.brief && !quiet && weekday && ny.time >= '07:30' && ny.time <= '09:25') await runCategory(async () => {
     const text = await briefText(u, now);
-    if (await once(u.user_id, `brief:${ny.date}`, send(text))) sent.push(`brief:${ny.date}`);
-  }
-  if (u.account_id && u.rules) {
-    const today = await accountToday(u.account_id);
-    const v = (await violations(u.account_id, 1)).list.filter(x => x.day === today);
+    if (await once(u.user_id, `brief:${ny.date}`, send('brief', text))) sent.push(`brief:${ny.date}`);
+  });
+  if (u.account_id && u.rules) await runCategory(async () => {
+    if (!u.account_id || !await ownsAlertAccount(u)) return;
+    const assessment=await violations(u.user_id,u.account_id,1,null,new Date(now));
+    const today=assessment.today;
+    if (!today) throw new Error('Account session day unavailable');
+    
+    const v=assessment.list.filter(x=>x.day===today);
     for (const x of v) {
       const key = `rule:${u.account_id}:${today}:${x.rule}`;
-      if (await once(u.user_id, key, send(`🚫 Rule break: ${RULE_LABEL[x.rule]} — ${x.detail}. Stop and review before the next trade.`))) sent.push(key);
+      if (await once(u.user_id, key, send('rules', `🚫 Rule break: ${RULE_LABEL[x.rule]} — ${x.detail}. Stop and review before the next trade.`))) sent.push(key);
     }
-  }
-  if (u.account_id && u.prop && weekday) {
-    const p = await propStatus(u.user_id, u.account_id).catch(() => null);
-    if (p?.configured !== false && p) {
-      const today = await accountToday(u.account_id);
-      if (p.bufferLevel === 'danger' || p.bufferLevel === 'breached') {
-        const key = `prop:${u.account_id}:${today}:${p.bufferLevel}`;
-        const msg = p.bufferLevel === 'breached' ? '🛑 Prop drawdown limit BREACHED on your account. No more trades on it today.'
-          : `⚠️ Prop drawdown: only $${fmt(p.drawdownHeadroom, 0)} left before the limit (under 25% of the max drawdown). Size down or stop.`;
-        if (await once(u.user_id, key, send(msg))) sent.push(key);
-      }
-      if (p.dailyHeadroom != null && p.dailyLossLimit && p.dailyHeadroom < 0.25 * Number(p.dailyLossLimit)) {
-        const key = `propday:${u.account_id}:${today}`;
-        if (await once(u.user_id, key, send(`⚠️ Daily loss limit: $${fmt(p.dailyHeadroom, 0)} left today. Consider stopping for the day.`))) sent.push(key);
-      }
-    }
-  }
+  });
+  if (u.account_id && u.prop) await runCategory(async () => {
+    sent.push(...await sendPropAlerts(u,now,sink));
+  });
+  if (incomplete && !onCategoryFailure) throw new Error('Alert check incomplete');
   return sent;
 }
 
-let lastRun = 0;
+
 // When nobody has alerts on, don't wake the database (Neon free plan compute) more than once an hour.
 let noUsersUntil = 0;
-// the user list is kept for 30 minutes so a quiet tick does not wake the database (Neon free plan compute)
-let usersCache: { at: number; users: AlertUser[] } = { at: 0, users: [] };
-export function alertSettingsChanged() { noUsersUntil = 0; usersCache = { at: 0, users: [] }; }
+export function alertSettingsChanged() { noUsersUntil = 0; }
 export async function tickAll(now = Date.now()): Promise<{ users: number; sent: number; errors: string[]; skipped?: string }> {
-  if (now - lastRun < 60000) return { users: 0, sent: 0, errors: [], skipped: 'ran less than a minute ago' };
-  // every tick: collect headlines (kept for the chart's history) and refresh the AI brief when it is 30+ min old
-  void getBrief().catch(e => console.error('[tick] brief', (e as Error).message));
-  void headlines().catch(() => undefined);
-  void getEconomyBrief().catch(e => console.error('[tick] economy', (e as Error).message));
+  return tickUsers(now);
+}
+
+async function tickUsers(now: number) {
   if (now < noUsersUntil) return { users: 0, sent: 0, errors: [], skipped: 'no alert users (checked within the hour)' };
-  lastRun = now;
-  if (now - usersCache.at > 30 * 60000) usersCache = { at: now, users: await loadUsers() };
-  const users = usersCache.users;
+  const users = await loadUsers();
   if (!users.length) { noUsersUntil = now + 3600000; return { users: 0, sent: 0, errors: [] }; }
   let sent = 0; const errors: string[] = [];
   for (const u of users) {
-    try { sent += (await tickUser(u, now)).length; } catch (e) { errors.push(`user ${u.user_id}: ${(e as Error).message}`); }
+    try { sent += (await tickUser(u, now, undefined, () => errors.push('Alert category incomplete'))).length; } catch (e) { errors.push('Delivery incomplete'); }
   }
-  // keep the log small (only when something was sent: the database is awake anyway)
-  if (sent) await pool.query(`DELETE FROM alert_log WHERE sent_at < NOW() - interval '30 days'`);
   return { users: users.length, sent, errors };
 }

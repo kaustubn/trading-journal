@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
-import { num, money, currencySymbol } from '../utils/format';
+import { num, money, currencySymbol, profitFactorDisplay } from '../utils/format';
 import { Settings2, X, LineChart } from 'lucide-react';
 import { InfoTip, EmptyState } from './ui';
 import '../styles/Overview.css';
@@ -18,7 +18,6 @@ function EquityCurve({ data }: { data: { date: string; cumulative: number }[] })
     return <div className="eq-empty">Not enough data for an equity curve yet.</div>;
   }
   const W = 900, H = 220, pad = 8;
-  const xs = data.map((_, i) => i);
   const ys = data.map(d => d.cumulative);
   const minY = Math.min(...ys, 0);
   const maxY = Math.max(...ys, 0);
@@ -118,7 +117,9 @@ export default function Overview({ token, account_id, from, to, attempt }: Overv
   };
 
   if (loading) return <div className="overview loading">Loading overview…</div>;
-  if (!d || !d.hasData) {
+  if (d?.incomplete) return <div className="overview" role="status">Verified net P&amp;L unavailable. Some trades lack confirmed amounts or a closing session.</div>;
+  if (!d) return <div className="overview" role="status">Trade summary unavailable. Try again.</div>;
+  if (!d.hasData) {
     return (
       <EmptyState icon={LineChart} title="No trades in this view yet">
         Import a broker CSV or click <b>Add trade</b> in the top bar. If you picked a date range or a run above, try <b>All time</b>.
@@ -126,7 +127,7 @@ export default function Overview({ token, account_id, from, to, attempt }: Overv
     );
   }
 
-  const pf = num(d.profitFactor);
+  const { value: pf, text: pfText, reason: pfReason } = profitFactorDisplay(d);
   const sym = currencySymbol();
   return (
     <div className="overview">
@@ -137,7 +138,7 @@ export default function Overview({ token, account_id, from, to, attempt }: Overv
           <div className="ov-sub">
             {num(d.costPerTrade) > 0
               ? <>gross {money(d.grossPnl, 0)} − {money(d.charges, 0)} charges</>
-              : <>{num(d.totalTrades).toLocaleString()} trades · {d.tradingDays} days</>}
+              : <>{num(d.totalTrades).toLocaleString()} {num(d.totalTrades) === 1 ? 'trade' : 'trades'} · {d.tradingDays} {num(d.tradingDays) === 1 ? 'day' : 'days'}</>}
           </div>
         </div>
         <div className="ov-kpi">
@@ -147,8 +148,8 @@ export default function Overview({ token, account_id, from, to, attempt }: Overv
         </div>
         <div className="ov-kpi">
           <div className="ov-label">Profit factor<InfoTip term="profitFactor" /></div>
-          <div className={`ov-value ${pf >= 1 ? 'positive' : 'negative'}`}>{pf >= 999 ? '∞' : pf.toFixed(2)}</div>
-          <div className="ov-sub">{pf >= 1.5 ? 'Healthy (1.5+)' : pf >= 1 ? 'Profitable, thin edge' : 'Below 1.0 = losing'}</div>
+          <div className={`ov-value ${pf === null ? '' : pf >= 1 ? 'positive' : 'negative'}`}>{pfText}</div>
+          <div className="ov-sub">{pf === null ? pfReason : pf >= 1.5 ? 'Healthy (1.5+)' : pf >= 1 ? 'Profitable, thin edge' : 'Below 1.0 = losing'}</div>
         </div>
         <div className="ov-kpi">
           <div className="ov-label">Expectancy<InfoTip term="expectancy" /></div>

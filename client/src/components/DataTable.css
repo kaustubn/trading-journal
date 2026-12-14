@@ -68,3 +68,8 @@
 .dt-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 12px 8px; font-size: 13px; color: var(--text-secondary, #9aa0aa); }
 .dt-pager button { background: var(--bg-tertiary, #1b1f27); color: inherit; border: 1px solid var(--border, #2a2f3a); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
 .dt-pager button:disabled { opacity: .4; cursor: default; }
+
+
+.dt-sort-button, .dt-review { font: inherit; color: inherit; text-transform: inherit; background: transparent; border: 0; cursor: pointer; }
+.dt-review:hover { text-decoration: underline; }
+@media (pointer: coarse) { .dt-sort-button, .dt-review { min-height: 32px; } }

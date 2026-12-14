@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import axios from 'axios';
 import TradeDetail from './TradeDetail';
 import { Image as ImageIcon } from 'lucide-react';
@@ -77,7 +77,7 @@ export default function TradeList({ trades, loading, token, onTradeSaved }: Trad
       <table className="trades-table">
         <thead>
           <tr>
-            <th className="col-check"><input type="checkbox" checked={allSelected} onChange={toggleAll} /></th>
+            <th className="col-check"><input type="checkbox" aria-label="Select all visible trades" checked={allSelected} onChange={toggleAll} /></th>
             <th>Symbol</th>
             <th>Entry</th>
             <th>Exit</th>
@@ -92,7 +92,7 @@ export default function TradeList({ trades, loading, token, onTradeSaved }: Trad
           {trades.map(trade => (
             <tr key={trade.id} className={`trade-row ${trade.pnl && trade.pnl > 0 ? 'win' : 'loss'} ${sel.has(trade.id) ? 'sel' : ''}`}>
               <td className="col-check" onClick={e => e.stopPropagation()}>
-                <input type="checkbox" checked={sel.has(trade.id)} onChange={() => toggle(trade.id)} />
+                <input type="checkbox" aria-label={`Select trade ${trade.id}`} checked={sel.has(trade.id)} onChange={() => toggle(trade.id)} />
               </td>
               <td onClick={() => setSelectedTrade(trade)}>{trade.symbol}{trade.has_screenshot ? <ImageIcon className="ic-sm tl-shot" aria-label="has screenshot" /> : null}</td>
               <td onClick={() => setSelectedTrade(trade)}>{new Date(trade.entry_time).toLocaleTimeString()}</td>

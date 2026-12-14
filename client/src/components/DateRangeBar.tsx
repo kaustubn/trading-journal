@@ -1,4 +1,3 @@
-import React from 'react';
 import '../styles/DateRangeBar.css';
 
 interface Range { from: string | null; to: string | null; label: string; }

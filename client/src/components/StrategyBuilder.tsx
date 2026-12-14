@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import '../styles/StrategyBuilder.css';
 import { money } from '../utils/format';
@@ -290,12 +290,12 @@ export default function StrategyBuilder({ token, account_id }: StrategyBuilderPr
             </div>
             <div className="result-item">
               <span>Win Rate</span>
-              <strong>{backtestResult.win_rate.toFixed(2)}%</strong>
+              <strong>{backtestResult.win_rate == null ? 'Unavailable' : backtestResult.win_rate.toFixed(2) + '%'}</strong>
             </div>
             <div className="result-item">
               <span>Total P&L</span>
-              <strong style={{ color: backtestResult.total_pnl >= 0 ? '#22c55e' : '#ef4444' }}>
-                {money(backtestResult.total_pnl)}
+              <strong style={{ color: backtestResult.total_pnl == null ? 'inherit' : backtestResult.total_pnl >= 0 ? '#22c55e' : '#ef4444' }}>
+                {backtestResult.total_pnl == null ? 'Unavailable' : money(backtestResult.total_pnl)}
               </strong>
             </div>
             <div className="result-item">

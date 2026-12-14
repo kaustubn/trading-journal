@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { num, money } from '../utils/format';
 import { Layers, Lightbulb } from 'lucide-react';

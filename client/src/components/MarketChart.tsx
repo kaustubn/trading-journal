@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
-import { Clock, TZ, wallToUtc, fmtWall, utcLabel, sessionDay, etOffset } from '../chart/time';
+import { Clock, wallToUtc, fmtWall, utcLabel, sessionDay, etOffset } from '../chart/time';
 import FootprintBar from './FootprintBar';
 import { setFootprintCutoff } from '../chart/footprint';
 import { setEsCutoff } from '../chart/esPane';
@@ -17,14 +17,14 @@ import CoachPanel, { CoachMsg, Verdict } from './CoachPanel';
 import MentorPanel from './MentorPanel';
 import ObjectTree from './ObjectTree';
 import { ChartAlert, AlertCond, levelOf, triggered, describe as describeAlert, beep, notify, canAlert } from '../chart/alerts';
-import { Floating, IndicatorDialog, ChartSettingsDialog } from './ChartDialogs';
+import { IndicatorDialog, ChartSettingsDialog } from './ChartDialogs';
 import { Bell, Settings as Gear, CandlestickChart, OctagonAlert, Eye, EyeOff, GraduationCap, Rewind, Sun, Moon, Maximize2, Minimize2, Undo2, Redo2, Save, Trash2, Pencil, Upload } from 'lucide-react';
 import { checkOrder, checkAfterClose, CoachRules } from '../chart/coach';
 import { buildContext, PaneData } from '../chart/coachContext';
 import type { KLineData } from 'klinecharts';
 import type { OrderInput } from '../chart/replay';
 import {
-  TFS, tfLabel, parseTfInput, INDS, IND_KEYS, IndKey, parseParams, Settings, DEFAULTS, mergeSettings,
+  TFS, tfLabel, parseTfInput, INDS, IND_KEYS, IndKey, Settings, DEFAULTS, mergeSettings,
   Meta, BarsResp, toK, FocusTrade, ChartType, CHART_TYPES, LAYOUTS, LayoutMode, layoutCount, PaneSource, applyTvPreset, applyStdPreset, snapshotOf, applySnapshot, switchTab, addTab, closeTab, renameTab, TV_SYMBOLS, CORRELATION_SETS, validTvSym,
 } from '../chart/config';
 import '../styles/MarketChart.css';
@@ -66,7 +66,6 @@ export default function MarketChart({ token, focus }: { token: string; focus?: {
   const [tfKeys, setTfKeys] = useState('');        // digits typed to switch timeframe
   const [target, setTarget] = useState<number | null>(null); // viewing a past date instead of the latest bars
   const [now, setNow] = useState(Date.now());
-  const [paramText, setParamText] = useState<Record<string, string>>({});
   const [goDate, setGoDate] = useState('');
   const [goTime, setGoTime] = useState('09:30');
   const [, setTick] = useState(0);                 // shared objects (drawings, replay) changed
@@ -648,14 +647,6 @@ export default function MarketChart({ token, focus }: { token: string; focus?: {
   const toggleInd = (key: IndKey) => update(cur => ({
     ...cur, indicators: { ...cur.indicators, [key]: { ...cur.indicators[key], on: !cur.indicators[key].on } },
   }));
-  const commitParams = (key: IndKey) => {
-    const text = paramText[key];
-    if (text === undefined) return;
-    const params = parseParams(key, text);
-    if (!params) return; // stays red until fixed
-    update(cur => ({ ...cur, indicators: { ...cur.indicators, [key]: { ...cur.indicators[key], params } } }));
-    setParamText(p => { const n = { ...p }; delete n[key]; return n; });
-  };
   const setLevel = (k: Exclude<keyof Settings['levels'], 'ohlc'>) => update(cur => ({ ...cur, levels: { ...cur.levels, [k]: !cur.levels[k] } }));
   const setLayout = (mode: LayoutMode) => update(cur => ({ ...cur, layout: mode, active: Math.min(cur.active, layoutCount(mode) - 1) }));
 

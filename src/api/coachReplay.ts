@@ -55,7 +55,7 @@ router.post('/', async (req: Request, res: Response) => {
   if (kind === 'ask' && !question.trim()) return res.status(400).json({ error: 'Type a question.' });
   const context = JSON.stringify(req.body?.context ?? {});
   if (context.length > 80000) return res.status(400).json({ error: 'Chart context too large.' });
-  if (!process.env.ANTHROPIC_API_KEY) {
+  if (process.env.EXTERNAL_AI_ENABLED !== '1' || !process.env.ANTHROPIC_API_KEY) {
     return res.status(503).json({ error: 'Claude is not set up: add ANTHROPIC_API_KEY on the server.' });
   }
 

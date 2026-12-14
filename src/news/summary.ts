@@ -64,7 +64,7 @@ const TRADE_CALL = /\b(buy|sell|go long|go short|enter (a )?(long|short)|take (a
 
 export async function summarize(s: Study): Promise<{ bullets: string[]; source: 'rules' | 'ai'; label: string; model?: string }> {
   const rules = ruleSummary(s);
-  if (!process.env.ANTHROPIC_API_KEY) return { bullets: rules, source: 'rules', label: LABEL };
+  if (process.env.EXTERNAL_AI_ENABLED !== '1' || !process.env.ANTHROPIC_API_KEY) return { bullets: rules, source: 'rules', label: LABEL };
   const dg = digest(s);
   const model = process.env.NEWS_AI_MODEL || 'claude-haiku-5-5';
   try {

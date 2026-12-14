@@ -1,5 +1,5 @@
 import SiteGuide from './components/SiteGuide';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import Calendar from './components/Calendar';
 import AccountSelector from './components/AccountSelector';
@@ -9,6 +9,7 @@ import Ideas from './components/Ideas';
 import Analytics from './components/Analytics';
 import Charts from './components/Charts';
 import MarketChart from './components/MarketChart';
+import HistoricalViewer from './components/HistoricalViewer';
 import StrategyBuilder from './components/StrategyBuilder';
 import RiskManagement from './components/RiskManagement';
 import LoginForm from './components/LoginForm';
@@ -61,7 +62,7 @@ import {
   CandlestickChart, FlaskConical, Workflow, ListChecks, ShieldCheck, Building2, Lock, Upload, Plus,
   RefreshCw, LogOut, Menu, X, BookOpen, ChevronLeft, ChevronRight, LineChart, AlertTriangle, Flame, RotateCcw,
   CalendarDays, PlusCircle, Target, ScanSearch, Timer, Newspaper,
-  Calculator, Flag,
+  Calculator, Flag, Settings, Bell,
 } from 'lucide-react';
 import './App.css';
 
@@ -158,6 +159,7 @@ export default function App() {
   const [month, setMonth] = useState(new Date().getMonth() + 1);
   const [year, setYear] = useState(new Date().getFullYear());
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [manualRevision, setManualRevision] = useState(0);
   const [habitsKey, setHabitsKey] = useState(0); // bumps the discipline card after a debrief
   const [selectedAccount, setSelectedAccount] = useState<number | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
@@ -195,8 +197,45 @@ export default function App() {
 
   // Mobile: the sidebar is a slide-in drawer
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const sidebar = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const settings = useRef<HTMLDialogElement>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [previousViews, setPreviousViews] = useState<string[]>([]);
+  useEffect(() => {
+    if (settingsOpen) settings.current?.showModal();
+  }, [settingsOpen]);
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    sidebar.current?.querySelector<HTMLButtonElement>('.acct-current')?.focus();
+    const media = matchMedia('(max-width: 860px), (max-height: 500px) and (pointer: coarse)');
+    const resized = () => { if (!media.matches) setMobileNavOpen(false); };
+    media.addEventListener('change', resized);
+    return () => media.removeEventListener('change', resized);
+  }, [mobileNavOpen]);
   const [guideOpen, setGuideOpen] = useState(false);
 
+  const [historicalToken, setHistoricalToken] = useState<string | null>(null);
+  useEffect(() => {
+    if (!token || !isAdmin) { setHistoricalToken(null); return; }
+    const controller = new AbortController();
+    let generation = 0;
+    const check = async () => {
+      const id = ++generation;
+      let allowed = false;
+      try {
+        const r = await fetch('/api/historical/capabilities', { cache:'no-store', headers:{Authorization:'Bearer '+token}, signal:controller.signal });
+        allowed = r.ok && (await r.json()).historicalRead === true;
+      } catch { /* Archive is optional. */ }
+      if (!controller.signal.aborted && generation === id) setHistoricalToken(allowed ? token : null);
+    };
+    void check();
+    window.addEventListener('focus', check);
+    const timer = window.setInterval(check, 30000);
+    return () => {controller.abort(); window.removeEventListener('focus', check); window.clearInterval(timer)};
+  }, [token,isAdmin]);
+  const historicalAllowed = Boolean(isAdmin && token && historicalToken === token);
   // Grouped by the daily flow: log it -> review it -> practise -> plan the next session
   const NAV_SECTIONS: { title: string; items: NavItem[] }[] = [
     {
@@ -221,6 +260,7 @@ export default function App() {
     {
       title: 'Practice', items: [
         ...(isAdmin ? [{ key: 'marketchart', label: 'Market Chart', icon: CandlestickChart }, { key: 's1practice', label: 'S1 Practice', icon: Target }, { key: 'practicelog', label: 'Practice Log', icon: Timer }, { key: 'patterns', label: 'Pattern Finder', icon: ScanSearch }] : []),
+        ...(historicalAllowed ? [{key:'historicalread', label:'Historical Chart', icon:CandlestickChart}] : []),
         { key: 'backtestlab', label: 'Backtest Lab', icon: FlaskConical },
         { key: 'strategy', label: 'Strategy Rules', icon: Workflow },
       ]
@@ -235,11 +275,17 @@ export default function App() {
       ]
     },
   ];
-  const go = (key: string) => {
+  const go = (key: string, remember = true, target?: string) => {
+    if (remember && key !== view) setPreviousViews(stack => [...stack.slice(-19), view]);
     setView(key);
     if (key === 'marketchart') setChartFocus(null);
     setMobileNavOpen(false);
-    window.scrollTo(0, 0);
+    requestAnimationFrame(() => {
+      const destination = target ? document.getElementById(target) : content.current;
+      destination?.focus({ preventScroll: true });
+      if (target && destination) destination.scrollIntoView({ block: 'start' });
+      else window.scrollTo(0, 0);
+    });
   };
 
   // Keep a global axios auth header in sync so every request (incl. TradeDetail) is authenticated
@@ -456,12 +502,25 @@ export default function App() {
     alert('Pro checkout is being finalized. You will be able to upgrade right here shortly.');
   };
 
+  const accountSelector = <AccountSelector
+            accounts={accounts}
+            selectedAccount={selectedAccount}
+            onSelectAccount={setSelectedAccount}
+            onAddClick={() => { settings.current?.close(); setShowAddModal(true); }}
+            onDeleteAccount={handleDeleteAccount}
+            onRenameAccount={handleRenameAccount}
+            onSetTimezone={handleSetTimezone}
+          />;
+  const settingsDestination = (key: string, target?: string) => {
+    settings.current?.close();
+    go(key, true, target);
+  };
   return (
     <div className="app">
       <UpdateBanner />
       <header className="header">
         <div className="header-left">
-          <button className="hdr-icon mobile-only" onClick={() => setMobileNavOpen(o => !o)}
+          <button className="hdr-icon mobile-only" ref={menuButton} aria-controls="journal-sidebar" aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(o => !o)}
             aria-label={mobileNavOpen ? 'Close menu' : 'Open menu'} title="Menu">
             {mobileNavOpen ? <X className="ic-lg" /> : <Menu className="ic-lg" />}
           </button>
@@ -471,11 +530,14 @@ export default function App() {
           </button>
         </div>
         <div className="header-actions">
-          <button onClick={() => setShowImportModal(true)} className="hdr-btn ghost" title="Import trades from a broker CSV file">
+          <button onClick={() => setShowImportModal(true)} className="hdr-btn ghost" aria-label="Import trades" title="Import trades from a broker CSV file">
             <Upload /><span className="hdr-label">Import</span>
           </button>
-          <button onClick={() => setShowAddTradeModal(true)} className="hdr-btn primary" title="Log a trade by hand">
+          <button onClick={() => setShowAddTradeModal(true)} className="hdr-btn primary" aria-label="Add trade" title="Log a trade by hand">
             <Plus /><span className="hdr-label">Add trade</span>
+          </button>
+          <button className="hdr-btn ghost" onClick={() => { setMobileNavOpen(false); setSettingsOpen(true); }} aria-haspopup="dialog" aria-label="Settings" title="Settings">
+            <Settings /><span className="hdr-label">Settings</span>
           </button>
           <button onClick={() => setGuideOpen(true)} className="hdr-btn ghost" title="Guide: what every page does and how to use it" aria-label="Open the guide">
             <BookOpen /><span className="hdr-label">Guide</span>
@@ -489,6 +551,16 @@ export default function App() {
           <button onClick={handleLogout} className="hdr-icon" title="Log out" aria-label="Log out"><LogOut /></button>
         </div>
       </header>
+      {settingsOpen && <dialog className="settings-dialog" ref={settings} aria-labelledby="settings-title" onClose={() => setSettingsOpen(false)}>
+        <div className="settings-heading"><h2 id="settings-title">Settings</h2>
+          <button className="hdr-icon" aria-label="Close settings" autoFocus onClick={() => settings.current?.close()}><X /></button>
+        </div>
+        {accountSelector}
+        <h3>Notifications</h3>
+        {isPro && selectedAccount && <button className="settings-link" onClick={() => settingsDestination('risk', 'phone-alerts')}><Bell />Phone alerts<ChevronRight /></button>}
+        {isAdmin && <><h3>Chart</h3><button className="settings-link" onClick={() => settingsDestination('marketchart')}><CandlestickChart />Market Chart<ChevronRight /></button>
+          <p>Use the chart’s gear menu for appearance and axes.</p></>}
+      </dialog>}
       {mobileNavOpen && <div className="nav-backdrop" onClick={() => setMobileNavOpen(false)} />}
       <SiteGuide open={guideOpen} onClose={() => setGuideOpen(false)} onGo={go} isAdmin={isAdmin}
         onTourMenu={o => { if (window.matchMedia('(max-width: 860px), (max-height: 500px) and (pointer: coarse)').matches) setMobileNavOpen(o); }} />
@@ -504,6 +576,7 @@ export default function App() {
         isOpen={showAddTradeModal}
         onClose={() => setShowAddTradeModal(false)}
         onTradeAdded={() => {
+          setManualRevision(k => k + 1);
           fetchTrades();
           fetchDailySummaries();
           fetchAttempts();
@@ -526,7 +599,13 @@ export default function App() {
       />
 
       <main className={`main${view === 'marketchart' ? ' main-wide' : ''}`}>
-        <div className={`sidebar${navCollapsed ? ' collapsed' : ''}${mobileNavOpen ? ' mobile-open' : ''}`}>
+        <div id="journal-sidebar" ref={sidebar} onBlur={e => {
+          if (mobileNavOpen && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== menuButton.current) setMobileNavOpen(false);
+        }} onKeyDown={e => {
+          if (mobileNavOpen && e.key === 'Escape' && !e.defaultPrevented) {
+            e.preventDefault(); setMobileNavOpen(false); menuButton.current?.focus();
+          }
+        }} className={`sidebar${navCollapsed ? ' collapsed' : ''}${mobileNavOpen ? ' mobile-open' : ''}`}>
           <div className="sidebar-rail">
             <button className="sidebar-toggle" onClick={toggleNav}
               title={navCollapsed ? 'Show the sidebar' : 'Hide the sidebar'} aria-label={navCollapsed ? 'Show the sidebar' : 'Hide the sidebar'}>
@@ -542,17 +621,9 @@ export default function App() {
               </button>
             ) : null;
           })()}
-          <AccountSelector
-            accounts={accounts}
-            selectedAccount={selectedAccount}
-            onSelectAccount={setSelectedAccount}
-            onAddClick={() => setShowAddModal(true)}
-            onDeleteAccount={handleDeleteAccount}
-            onRenameAccount={handleRenameAccount}
-            onSetTimezone={handleSetTimezone}
-          />
+          {accountSelector}
 
-          <nav className="nav-menu">
+          <nav className="nav-menu" aria-label="Journal navigation">
             {NAV_SECTIONS.map(section => (
               <div key={section.title} className="nav-section">
                 <div className="nav-section-title">{section.title}</div>
@@ -560,7 +631,7 @@ export default function App() {
                   const active = (item.match || [item.key]).includes(view);
                   return (
                     <button
-                      key={item.key}
+                      key={item.key} aria-label={item.label}
                       data-nav={item.key}
                       className={`nav-item ${active ? 'active' : ''}`}
                       aria-current={active ? 'page' : undefined}
@@ -578,7 +649,12 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="content">
+        <div className="content" ref={content} tabIndex={-1}>
+          {previousViews.length > 0 && <button className="hdr-btn ghost view-back" onClick={() => {
+            const previous = previousViews[previousViews.length - 1];
+            setPreviousViews(stack => stack.slice(0, -1));
+            go(previous, false);
+          }}><ChevronLeft />Back</button>}
           {view !== 'marketchart' && (() => {
             const parent = PARENT[view] || view;
             const meta = PAGE_META[parent];
@@ -586,7 +662,7 @@ export default function App() {
             return (
               <>
                 <PageHeader icon={meta.icon} title={meta.title} sub={meta.sub} />
-                {SUBTABS[parent] && <SubTabs tabs={SUBTABS[parent]} value={view} onChange={setView} />}
+                {SUBTABS[parent] && <SubTabs tabs={SUBTABS[parent]} value={view} onChange={go} />}
               </>
             );
           })()}
@@ -641,11 +717,11 @@ export default function App() {
                 </div>
               )}
               {token && selectedAccount && (
-                <ErrorBoundary name="Overview"><Overview token={token} account_id={selectedAccount} from={range.from} to={range.to} attempt={selectedAttempt} /></ErrorBoundary>
+                <ErrorBoundary name="Overview"><Overview key={manualRevision} token={token} account_id={selectedAccount} from={range.from} to={range.to} attempt={selectedAttempt} /></ErrorBoundary>
               )}
               {token && selectedAccount && (
                 <ErrorBoundary name="Focus">
-                  <FocusPanel token={token} account_id={selectedAccount} from={range.from} to={range.to}
+                  <FocusPanel key={manualRevision} token={token} account_id={selectedAccount} from={range.from} to={range.to}
                     attempt={selectedAttempt} rangeLabel={range.label} isAdmin={isAdmin} onNavigate={go} />
                 </ErrorBoundary>
               )}
@@ -754,7 +830,7 @@ export default function App() {
           )}
           {token && selectedAccount && view === 'data' && (
             <ErrorBoundary name="All Trades">
-              <DataTable token={token} account_id={selectedAccount} attempt={selectedAttempt}
+              <DataTable key={manualRevision} token={token} account_id={selectedAccount} attempt={selectedAttempt}
                 accountName={accounts.find(a => a.id === selectedAccount)?.account_name} />
             </ErrorBoundary>
           )}
@@ -783,6 +859,7 @@ export default function App() {
           {token && isAdmin && view === 's1practice' && (
             <ErrorBoundary name="S1 Practice"><S1Practice token={token} /></ErrorBoundary>
           )}
+          {view === 'historicalread' && (token && historicalAllowed ? <ErrorBoundary name="Historical Chart"><HistoricalViewer key={token} token={token}/></ErrorBoundary> : <p>Historical chart unavailable. <button onClick={() => setView('marketchart')}>Return to Market Chart</button></p>)}
           {token && isAdmin && view === 'marketchart' && (
             <ErrorBoundary name="Market Chart"><MarketChart token={token} focus={chartFocus} /></ErrorBoundary>
           )}
@@ -799,7 +876,7 @@ export default function App() {
             <>
               <ErrorBoundary name="Your rules"><RulesCard token={token} accountId={selectedAccount} /></ErrorBoundary>
               <ErrorBoundary name="Risk Management"><RiskManagement token={token} account_id={selectedAccount} /></ErrorBoundary>
-              <ErrorBoundary name="Phone alerts"><AlertSettings token={token} accounts={accounts} defaultAccount={selectedAccount} /></ErrorBoundary>
+              <section id="phone-alerts" tabIndex={-1} aria-label="Phone alerts"><ErrorBoundary name="Phone alerts"><AlertSettings token={token} accounts={accounts} defaultAccount={selectedAccount} /></ErrorBoundary></section>
             </>
           )}
           {token && selectedAccount && view === 'backtestlab' && (

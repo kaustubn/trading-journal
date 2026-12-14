@@ -5,7 +5,7 @@ import pool from '../db';
 import { verifyToken } from '../middleware/auth';
 import { requireAccountParam } from '../security';
 import { debriefStats, EMOTIONS } from '../shared/habits';
-import { violations, score, getRules, accountToday } from '../services/habitsData';
+import { violations, score, getRules } from '../services/habitsData';
 
 const router = Router();
 router.use(verifyToken);
@@ -42,8 +42,8 @@ router.put('/rules/:account_id', requireAccountParam, async (req: Request, res: 
 router.get('/violations/:account_id', requireAccountParam, async (req: Request, res: Response) => {
   const days = Math.min(400, Math.max(1, Number(req.query.days ?? 30) || 30));
   try {
-    const v = await violations(Number(req.params.account_id), days, attemptOf(req));
-    res.json({ rules: v.rules, violations: v.list.reverse(), days, today: await accountToday(Number(req.params.account_id)) });
+    const v = await violations(req.userId!,Number(req.params.account_id), days, attemptOf(req));
+    res.json({ rules: v.rules, violations: v.list.reverse(), days, today: v.today, complete: v.complete });
   } catch (e) { fail(res, 'violations', e); }
 });
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { ShieldCheck, OctagonX, Trophy, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { num, money } from '../utils/format';
@@ -75,6 +75,11 @@ export default function PropStatus({ token, accountId, attempt }: PropStatusProp
 
   if (loading) return null;
 
+  const configuredMonitor = <>{status?.configuredRisk && <div role="status"><strong>{status.configuredRisk.label}</strong>
+        <div>Recorded closes · daily room {status.configuredRisk.dailyHeadroom == null ? 'unavailable' : money(status.configuredRisk.dailyHeadroom,2)}
+        {' · '}drawdown room {status.configuredRisk.drawdownHeadroom == null ? 'unavailable' : money(status.configuredRisk.drawdownHeadroom,2)}</div>
+        {status.configuredRisk.reason && <small>{status.configuredRisk.reason}</small>}</div>}</>;
+
   // Not configured → compact call-to-action
   if (!status?.configured && !editing) {
     return (
@@ -83,6 +88,7 @@ export default function PropStatus({ token, accountId, attempt }: PropStatusProp
           <strong><ShieldCheck className="ic-sm" /> Prop-firm rules</strong>
           <span> — track drawdown & profit target for this account (Lucid, Apex, TopStep, etc.)</span>
         </div>
+        {configuredMonitor}
         <button className="btn-primary" onClick={() => setEditing(true)}>Set up rules</button>
       </div>
     );
@@ -152,23 +158,15 @@ export default function PropStatus({ token, accountId, attempt }: PropStatusProp
   }
 
   const s = status;
-  const targetPct = Math.max(0, Math.min(100, num(s.targetProgress)));
-  const ddTotal = num(s.maxDrawdown);
-  const ddUsed = ddTotal > 0 ? Math.max(0, Math.min(100, (1 - num(s.drawdownHeadroom) / ddTotal) * 100)) : 0;
-
-  return (
-    <div className={`prop-status ${s.drawdownBreached || s.dailyBreached ? 'breached' : ''}`}>
-      <div className="prop-header">
-        <h3><ShieldCheck className="ic-sm" /> Prop-firm standing <span className="pf-kind">{DD_LABEL[(s.ddType as DdType) || 'intraday']}{s.floorLocked ? ' · floor locked at start' : ''}</span></h3>
-        <button className="btn-edit" onClick={() => {
+  const editRules = () => {
           setForm({
             starting_balance: String(s.startingBalance ?? ''),
             profit_target: String(s.target ?? ''),
             max_drawdown: String(s.maxDrawdown ?? ''),
             daily_loss_limit: String(s.dailyLossLimit ?? ''),
             trailing: s.trailing,
-            consistency_pct: String(s.consistency?.rulePct ?? ''),
-            min_trading_days: String(s.minDays?.required ?? ''),
+            consistency_pct: String(s.consistencyPct ?? ''),
+            min_trading_days: String(s.minTradingDays ?? ''),
             dd_type: (s.ddType as DdType) || 'intraday',
             lock_at_start: !!s.lockAtStart,
             preset: s.preset || '',
@@ -177,6 +175,27 @@ export default function PropStatus({ token, accountId, attempt }: PropStatusProp
             daily_stop: String(s.dailyStop ?? ''),
           });
           setEditing(true);
+  };
+  if (s.drawdownState === 'indeterminate' || s.dailyState === 'indeterminate' || !s.ruleVersion) {
+    return <section className="prop-status"><h3>Prop-firm standing</h3>
+      {configuredMonitor}
+      <p role="status">Verified headroom is unavailable for one or more limits. Check the firm dashboard before trading.</p>
+      {s.historicalBreachDay && <p>Confirmed drawdown breach on {s.historicalBreachDay}.</p>}
+      {s.dailyBreached === true && <p>Confirmed daily loss breach.</p>}
+      <button onClick={editRules}>Edit rules</button>
+      {s.evalGuard && <EvalGuard token={token} accountId={accountId} data={s.evalGuard} onChange={() => load(true)} />}
+    </section>;
+  }
+  const targetPct = s.netPnl != null && Number(s.target) > 0 ? Math.max(0, Math.min(100, 100 * s.netPnl / Number(s.target))) : null;
+  const ddTotal = num(s.maxDrawdown);
+  const ddUsed = ddTotal > 0 ? Math.max(0, Math.min(100, (1 - num(s.drawdownHeadroom) / ddTotal) * 100)) : 0;
+
+  return (
+    <div className={`prop-status ${s.drawdownBreached || s.dailyBreached ? 'breached' : ''}`}>
+      <div className="prop-header">
+        <h3><ShieldCheck className="ic-sm" /> Prop-firm standing <span className="pf-kind">{DD_LABEL[(s.ddType as DdType) || 'intraday']}{s.floorLocked ? ' · floor locked at start' : ''}</span></h3>
+        <button className="btn-edit" onClick={() => {
+          editRules();
         }}>Edit</button>
       </div>
 
@@ -192,7 +211,7 @@ export default function PropStatus({ token, accountId, attempt }: PropStatusProp
           {s.ddType === 'intraday' && <> Intraday floors also follow open profit, which the journal can't see — your real floor may be higher.</>}
         </div>
       )}
-      {s.targetReached && !s.drawdownBreached && (
+      {s.netPnl != null && Number(s.target) > 0 && s.netPnl >= Number(s.target) && !s.drawdownBreached && (
         <div className="target-banner"><Trophy className="ic-sm" /> Profit target reached</div>
       )}
 
@@ -223,9 +242,9 @@ export default function PropStatus({ token, accountId, attempt }: PropStatusProp
         </div>
       </div>
 
-      {s.target !== null && (
+      {targetPct !== null && (
         <div className="pf-bar-wrap">
-          <div className="pf-bar-label"><span>Profit target</span><span>{targetPct.toFixed(0)}% · {money(s.distanceToTarget, 0)} to go</span></div>
+          <div className="pf-bar-label"><span>Profit target</span><span>{targetPct.toFixed(0)}% · {money(Math.max(0, Number(s.target) - s.netPnl), 2)} to go</span></div>
           <div className="pf-bar"><div className="pf-bar-fill target" style={{ width: `${targetPct}%` }} /></div>
         </div>
       )}

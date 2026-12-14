@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { X } from 'lucide-react';
 import axios from 'axios';
 import '../styles/Advanced.css';
@@ -39,7 +39,7 @@ interface AdvancedProps {
   user_id: number;
 }
 
-export default function Advanced({ token, user_id }: AdvancedProps) {
+export default function Advanced({ token }: AdvancedProps) {
   const [activeTab, setActiveTab] = useState<'portfolio' | 'tax' | 'webhooks' | 'dashboard'>('portfolio');
   const [portfolio, setPortfolio] = useState<PortfolioSnapshot | null>(null);
   const [taxRecords, setTaxRecords] = useState<TaxRecord[]>([]);

@@ -14,7 +14,7 @@ setInterval(() => {
       delete store[key];
     }
   }
-}, 10 * 60 * 1000);
+}, 10 * 60 * 1000).unref();
 
 export function rateLimit(maxRequests: number = 100, windowMs: number = 60 * 1000) {
   return (req: Request, res: Response, next: NextFunction) => {

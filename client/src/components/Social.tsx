@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Medal, ThumbsUp, X } from 'lucide-react';
 import axios from 'axios';
 import '../styles/Social.css';

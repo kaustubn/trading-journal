@@ -1,22 +1,25 @@
 // Telegram alert settings + the scheduler tick: /api/alerts
 //   GET  /settings, PUT /settings, POST /test, POST /preview-brief  (signed in)
-//   GET  /tick  (public, called by .github/workflows/alerts-tick.yml; idempotent, sends only what is due, once)
+//   POST /tick  (service authenticated, called by .github/workflows/alerts-tick.yml; idempotent, sends only what is due, once)
 import { Router, Request, Response } from 'express';
 import pool from '../db';
 import { verifyToken } from '../middleware/auth';
 import { encrypt, decrypt } from '../utils/crypto';
-import { sendTelegram, tickAll, briefText, AlertUser, alertSettingsChanged } from '../services/alertsEngine';
+import { sendTelegram, briefText, AlertUser, alertSettingsChanged, tickAll } from '../services/alertsEngine';
 import { publicKey, subscribe, unsubscribe, devices, pushUser } from '../services/webPush';
+import { schedulerHandler } from '../services/alertScheduler';
 import { TIME_RE, validTz } from '../shared/quietHours';
 
 const router = Router();
-const fail = (res: Response, where: string, e: unknown) => { console.error(`[alerts] ${where}`, (e as Error).message); res.status(500).json({ error: (e as Error).message || 'Server error' }); };
+const fail = (res: Response, where: string, _e: unknown) => { console.warn('[alerts] request failed', where); res.status(500).json({error:'Alert request failed'}); };
 
-router.get('/tick', async (_req: Request, res: Response) => {
-  try { res.json(await tickAll()); } catch (e) { fail(res, 'tick', e); }
-});
+// The scheduler requires explicit enablement and a service credential.
+const scheduled = schedulerHandler(tickAll);
+router.post('/tick', (req,res) => process.env.ALERT_SCHEDULER_ENABLED === '1' ? scheduled(req,res) : res.sendStatus(503));
 
 router.use(verifyToken);
+// Delivery and device registration stay closed pending the delivery-specific release gates.
+router.use(['/push/test','/test','/preview-brief'], (_req,res) => res.sendStatus(503));
 
 const TOKEN_RE = /^\d{5,15}:[A-Za-z0-9_-]{30,60}$/;
 const CHAT_RE = /^-?\d{3,20}$/;
@@ -34,7 +37,10 @@ const publicView = (x: any) => x ? {
   push_enabled: false, headlines: true, bigmove: true, bigmove_pct: 0.6, quiet_on: true, quiet_from: '22:00', quiet_to: '05:00', quiet_tz: 'BC' };
 
 router.get('/settings', async (req: Request, res: Response) => {
-  try { res.json({ settings: publicView(await settingsOf(req.userId!)) }); } catch (e) { fail(res, 'settings', e); }
+  try { const settings=publicView(await settingsOf(req.userId!));
+    const summary=await pool.query(`SELECT count(*)::int AS count FROM alert_log
+      WHERE user_id=$1 AND attempt_count>0 AND delivery_outcome IN ('held','partial')`,[req.userId]);
+    res.json({settings:{...settings,unconfirmedDeliveries:summary.rows[0].count}}); } catch (e) { fail(res, 'settings', e); }
 });
 
 // PUT /settings {token?, chat, enabled, account_id, news, earnings, rules, prop, brief, lead_min}. An empty token keeps the saved one.
@@ -79,17 +85,16 @@ router.get('/push/key', async (_req: Request, res: Response) => {
   try { res.json({ key: await publicKey() }); } catch (e) { fail(res, 'push key', e); }
 });
 router.get('/push/devices', async (req: Request, res: Response) => {
-  try { res.json({ devices: (await devices(req.userId!)).map(d => ({ label: d.label, created_at: d.created_at, id: d.endpoint.slice(-12) })) }); }
+  try { res.json({ devices: await devices(req.userId!) }); }
   catch (e) { fail(res, 'push devices', e); }
 });
 // POST /push/subscribe {subscription, label}: this device gets notifications; turns push on for the user
 router.post('/push/subscribe', async (req: Request, res: Response) => {
   try {
-    await subscribe(req.userId!, req.body?.subscription, String(req.body?.label ?? ''));
-    await pool.query(`INSERT INTO alert_settings (user_id, push_enabled) VALUES ($1, true) ON CONFLICT (user_id) DO UPDATE SET push_enabled = true, updated_at = NOW()`, [req.userId]);
+    await subscribe(req.userId!, req.body?.subscription, String(req.body?.label ?? ''), true);
     alertSettingsChanged();
     res.json({ ok: true, settings: publicView(await settingsOf(req.userId!)) });
-  } catch (e: any) { if (e?.status === 400) return res.status(400).json({ error: e.message }); fail(res, 'push subscribe', e); }
+  } catch (e: any) { if (e?.status === 409) return res.status(409).json({error:'Device subscription unavailable'}); if (e?.status === 400) return res.status(400).json({error:'Invalid subscription'}); fail(res, 'push subscribe', e); }
 });
 router.post('/push/unsubscribe', async (req: Request, res: Response) => {
   try { await unsubscribe(req.userId!, String(req.body?.endpoint ?? '')); res.json({ ok: true }); } catch (e) { fail(res, 'push unsubscribe', e); }

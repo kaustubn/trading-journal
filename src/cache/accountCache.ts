@@ -18,7 +18,7 @@ export interface AccountCacheOptions {
 
 export function makeAccountCache({ query, maxRows = 250_000, ttlMs = 6 * 3600 * 1000, now = Date.now }: AccountCacheOptions) {
   const entries = new Map<string, Entry>(); // Map keeps insertion order: first = least recently used
-  const inflight = new Map<string, Promise<Entry | null>>();
+  const inflight = new Map<string, Promise<Entry>>();
   let total = 0;
   const stats = { hits: 0, misses: 0 };
 
@@ -29,40 +29,57 @@ export function makeAccountCache({ query, maxRows = 250_000, ttlMs = 6 * 3600 * 
     return r.rows.length ? String(r.rows[0].data_ver) : null;
   }
 
+  async function entry(accountId: number, sql: string, params: any[], ver: string): Promise<Entry> {
+    const key = `${accountId}\u0000${sql}\u0000${JSON.stringify(params)}`;
+
+    const hit = entries.get(key);
+    if (hit && hit.ver === ver && now() - hit.at < ttlMs) {
+      entries.delete(key); entries.set(key, hit); // mark as most recently used
+      stats.hits++;
+      return hit;
+    }
+    if (hit) drop(key);
+
+    const flightKey = key + '\u0000' + ver;
+    let p = inflight.get(flightKey);
+    if (!p) {
+      stats.misses++;
+      p = (async () => {
+        const r = await query(sql, params);
+        const e: Entry = { ver, rows: r.rows, at: now() };
+        if (r.rows.length <= maxRows) {
+          drop(key);
+          entries.set(key, e); total += r.rows.length;
+          for (const k of entries.keys()) { if (total <= maxRows) break; if (k !== key) drop(k); }
+        }
+        return e;
+      })().finally(() => inflight.delete(flightKey));
+      inflight.set(flightKey, p);
+    }
+    return p;
+  }
+
   return {
     stats,
-    /** Same contract as pool.query(sql, params), cached per account. Always returns a private copy. */
     async query(accountId: number, sql: string, params: any[]): Promise<{ rows: any[] }> {
       const ver = await version(Number(accountId));
       if (ver === null) return query(sql, params);
-      const key = `${accountId}\u0000${sql}\u0000${JSON.stringify(params)}`;
-
-      const hit = entries.get(key);
-      if (hit && hit.ver === ver && now() - hit.at < ttlMs) {
-        entries.delete(key); entries.set(key, hit); // mark as most recently used
-        stats.hits++;
-        return { rows: structuredClone(hit.rows) };
-      }
-      if (hit) drop(key);
-
-      const flightKey = key + '\u0000' + ver;
-      let p = inflight.get(flightKey);
-      if (!p) {
-        stats.misses++;
-        p = (async () => {
-          const r = await query(sql, params);
-          const e: Entry = { ver, rows: r.rows, at: now() };
-          if (r.rows.length <= maxRows) {
-            drop(key);
-            entries.set(key, e); total += r.rows.length;
-            for (const k of entries.keys()) { if (total <= maxRows) break; if (k !== key) drop(k); }
-          }
-          return e;
-        })().finally(() => inflight.delete(flightKey));
-        inflight.set(flightKey, p);
-      }
-      const e = await p;
-      return { rows: structuredClone(e!.rows) };
+      const cached = await entry(accountId, sql, params, ver);
+      return { rows: structuredClone(cached.rows) };
+    },
+    // Return only the projected result. A page need not clone an entire private cache entry.
+    async projectOwned<T>(accountId: number, owner: number, sql: string, params: any[],
+      project: (rows: readonly Readonly<Record<string, any>>[], revision: string) => T): Promise<T | null | { stale: true }> {
+      const readOwner = () => query('SELECT data_ver FROM accounts WHERE id = $1 AND user_id = $2', [accountId, owner]);
+      const owned = await readOwner();
+      if (!owned.rows.length) return null;
+      const ver = String(owned.rows[0].data_ver);
+      const cached = await entry(accountId, sql, params, ver);
+      // A cold read can span a committed trade edit or ownership transfer.
+      const after = await readOwner();
+      if (!after.rows.length) return null;
+      if (String(after.rows[0].data_ver) !== ver) return { stale: true };
+      return project(cached.rows, ver);
     },
     clear() { entries.clear(); total = 0; },
   };

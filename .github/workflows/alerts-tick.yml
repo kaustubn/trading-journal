@@ -11,15 +11,30 @@ on:
     - cron: '5 10-22/2 * * 0,6'
   workflow_dispatch:
 permissions: {}
+concurrency:
+  group: journal-alerts-tick
+  cancel-in-progress: false
 jobs:
   tick:
+    if: vars.ALERT_SCHEDULER_ENABLED == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
       - name: Ask the journal to send due alerts
+        env:
+          ALERT_SCHEDULER_TOKEN: ${{ secrets.ALERT_SCHEDULER_TOKEN }}
         run: |
-          for i in 1 2 3; do
-            if curl -fsS --max-time 100 https://trading-journal-1qlf.onrender.com/api/alerts/tick; then exit 0; fi
-            sleep 20
+          set -eu
+          [[ "$ALERT_SCHEDULER_TOKEN" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          for attempt in 1 2 3; do
+            status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              --request POST --max-time 100 --proto '=https' \
+              --header "Authorization: Bearer $ALERT_SCHEDULER_TOKEN" \
+              https://trading-journal-1qlf.onrender.com/api/alerts/tick) || status=000
+            case "$status" in
+              204) exit 0 ;;
+              000|409|5??) sleep 10 ;;
+              *) exit 1 ;;
+            esac
           done
           exit 1

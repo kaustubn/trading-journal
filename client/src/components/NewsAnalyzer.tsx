@@ -65,7 +65,6 @@ export default function NewsAnalyzer({ token, account_id }: { token: string; acc
   }, [account_id, reload]);
 
   const upcoming = useMemo(() => (rels || []).filter(r => Date.parse(r.utc) > now - 3600000 && (filter === 'ALL' || r.event === filter)).slice(0, 10), [rels, now, filter]);
-  const past = useMemo(() => (rels || []).filter(r => Date.parse(r.utc) <= now && r.actual != null && (filter === 'ALL' || r.event === filter)).reverse().slice(0, 60), [rels, now, filter]);
 
   if (err) return <div className="na"><p className="na-err">{err}</p></div>;
   if (!rels) return <div className="na"><p className="na-dim">Loading…</p></div>;

@@ -5,17 +5,22 @@ services:
     name: trading-journal
     runtime: node
     plan: free
-    buildCommand: npm install && npm run build
+    autoDeployTrigger: 'off'
+    buildCommand: npm ci --include=dev && npm --prefix client ci --include=dev && npm run build
     startCommand: npm start
-    healthCheckPath: /
+    healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
       - key: DATABASE_URL
         sync: false   # paste your Neon connection string in the Render dashboard
       - key: JWT_SECRET
-        generateValue: true
+        sync: false   # supply the existing application secret through the approved secret store
       - key: ENCRYPTION_KEY
-        generateValue: true
-      - key: ANTHROPIC_API_KEY
-        sync: false   # paste your Anthropic key in the Render dashboard
+        sync: false   # supply the existing application secret through the approved secret store
+      - key: HISTORICAL_READ_ENABLED
+        value: "0"
+      - key: ALERT_SCHEDULER_ENABLED
+        value: "0"
+      - key: EXTERNAL_AI_ENABLED
+        value: "0"

@@ -27,31 +27,9 @@ export const footprintConfigured = () => fake() || !!process.env.DATABENTO_API_K
 export type FpMinute = [number, [number, number, number][]];
 export interface FpDay { day: string; contract: string; tick: number; start: number; end: number; minutes: FpMinute[]; trades: number; volume: number; cost: number; fake?: boolean; }
 
-let tableReady: Promise<void> | null = null;
 function ensureTable(): Promise<void> {
-  if (!tableReady) {
-    tableReady = pool.query(`
-      CREATE TABLE IF NOT EXISTS footprint_days (
-        sym SMALLINT NOT NULL,
-        day DATE NOT NULL,
-        contract TEXT NOT NULL,
-        cost_usd NUMERIC(10, 4) NOT NULL DEFAULT 0,
-        trades INTEGER NOT NULL DEFAULT 0,
-        data JSONB NOT NULL,
-        fake BOOLEAN NOT NULL DEFAULT FALSE,
-        fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        PRIMARY KEY (sym, day)
-      );
-      -- every paid download, written BEFORE the data is parsed or saved: a purchase that fails later still counts
-      CREATE TABLE IF NOT EXISTS footprint_spend (
-        id SERIAL PRIMARY KEY,
-        day DATE NOT NULL,
-        cost_usd NUMERIC(10, 4) NOT NULL,
-        ok BOOLEAN NOT NULL DEFAULT FALSE,
-        at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )`).then(() => undefined).catch(e => { tableReady = null; throw e; });
-  }
-  return tableReady;
+  // Installed by operator migration 013.
+  return Promise.resolve();
 }
 
 /** 9:30 and 16:00 ET of `day` as UTC ms (DST handled by Postgres). */

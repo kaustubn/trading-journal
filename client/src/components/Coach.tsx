@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import axios from 'axios';
 import CoachFindings from './CoachFindings';
 import { Compass, User, Send, Sparkles } from 'lucide-react';

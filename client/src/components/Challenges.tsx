@@ -43,7 +43,7 @@ const STATUS_META: Record<string, { label: string; cls: string; icon: React.Comp
   blown: { label: 'Blown', cls: 'st-blown', icon: Flame },
 };
 
-export default function Challenges({ token, account_id, accountName, onChanged }: Props) {
+export default function Challenges({ account_id, accountName, onChanged }: Props) {
   const [attempts, setAttempts] = useState<Attempt[]>([]);
   const [loading, setLoading] = useState(true);
   const [cmpA, setCmpA] = useState<number | null>(null);

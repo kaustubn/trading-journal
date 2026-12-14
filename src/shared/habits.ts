@@ -1,3 +1,4 @@
+import { reportAmounts } from './dailyReports';
 // Discipline tools: personal risk rules, post-trade debriefs and the discipline score / XP / streaks.
 // Pure functions (no I/O), shared by the server and the tests.
 
@@ -22,29 +23,15 @@ export const RULE_LABEL: Record<RuleKey, string> = {
 const pos = (v: number | null | undefined) => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
 /** All rule breaks, per day, in time order. Trades are judged in the order they were entered. */
-export function checkRules(trades: RTrade[], rules: RuleSet, news: Window[] = []): Violation[] {
+export function checkEntryRules(trades: Omit<RTrade,'pnl'>[], rules: RuleSet, news: Window[] = []): Violation[] {
   const out: Violation[] = [];
-  const byDay = new Map<string, RTrade[]>();
+  const byDay = new Map<string, Omit<RTrade,'pnl'>[]>();
   for (const t of trades) { const a = byDay.get(t.day) ?? []; a.push(t); byDay.set(t.day, a); }
   for (const [day, list] of [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     list.sort((a, b) => a.utc - b.utc || a.id - b.id);
     if (pos(rules.max_trades_day) && list.length > rules.max_trades_day!) {
       const extra = list.slice(rules.max_trades_day!);
       out.push({ day, rule: 'max_trades_day', detail: `${list.length} trades (your limit is ${rules.max_trades_day})`, trade_ids: extra.map(t => t.id) });
-    }
-    if (pos(rules.max_losses_day)) {
-      let losses = 0; const after: RTrade[] = [];
-      for (const t of list) { if (losses >= rules.max_losses_day!) after.push(t); if (t.pnl < 0) losses++; }
-      if (after.length) out.push({ day, rule: 'max_losses_day', detail: `${after.length} trade${after.length > 1 ? 's' : ''} after ${rules.max_losses_day} losing trade${rules.max_losses_day! > 1 ? 's' : ''}`, trade_ids: after.map(t => t.id) });
-    }
-    if (pos(rules.max_daily_loss)) {
-      let run = 0; const after: RTrade[] = []; let hit = false;
-      for (const t of list) { if (hit) after.push(t); run += t.pnl; if (run <= -rules.max_daily_loss!) hit = true; }
-      const total = list.reduce((a, t) => a + t.pnl, 0);
-      if (after.length || total < -rules.max_daily_loss!) {
-        out.push({ day, rule: 'max_daily_loss', trade_ids: after.map(t => t.id),
-          detail: after.length ? `${after.length} trade${after.length > 1 ? 's' : ''} after the day was down $${rules.max_daily_loss}` : `day closed at -$${Math.abs(Math.round(total))} (limit $${rules.max_daily_loss})` });
-      }
     }
     if (pos(rules.max_contracts)) {
       const big = list.filter(t => t.qty > rules.max_contracts!);
@@ -65,6 +52,87 @@ export function checkRules(trades: RTrade[], rules: RuleSet, news: Window[] = []
   return out;
 }
 
+// Compatibility for synchronous journal fixtures where each entry has an immediate known close.
+export function checkRules(trades:RTrade[],rules:RuleSet,news:Window[]=[]):Violation[] {
+  const out=checkEntryRules(trades,rules,news);
+  const byDay=new Map<string,RTrade[]>();
+  for (const t of trades) {const group=byDay.get(t.day);if (group) group.push(t);else byDay.set(t.day,[t]);}
+  for (const [day,list] of byDay) {
+    list.sort((a,b)=>a.utc-b.utc || a.id-b.id);
+    if (pos(rules.max_losses_day)) {
+      let losses = 0; const after: RTrade[] = [];
+      for (const t of list) { if (losses >= rules.max_losses_day!) after.push(t); if (t.pnl < 0) losses++; }
+      if (after.length) out.push({ day, rule: 'max_losses_day', detail: `${after.length} trade${after.length > 1 ? 's' : ''} after ${rules.max_losses_day} losing trade${rules.max_losses_day! > 1 ? 's' : ''}`, trade_ids: after.map(t => t.id) });
+    }
+    if (pos(rules.max_daily_loss)) {
+      let run = 0; const after: RTrade[] = []; let hit = false;
+      for (const t of list) { if (hit) after.push(t); run += t.pnl; if (run <= -rules.max_daily_loss!) hit = true; }
+      const total = list.reduce((a, t) => a + t.pnl, 0);
+      if (after.length || total < -rules.max_daily_loss!) {
+        out.push({ day, rule: 'max_daily_loss', trade_ids: after.map(t => t.id),
+          detail: after.length ? `${after.length} trade${after.length > 1 ? 's' : ''} after the day was down $${rules.max_daily_loss}` : `day closed at -$${Math.abs(Math.round(total))} (limit $${rules.max_daily_loss})` });
+      }
+    }
+  }
+  return out;
+}
+
+// Stops based on money use observed closing times. A simultaneous opening
+// cannot be proved to have occurred after a close at the same instant.
+export interface DisciplineClose { id:number; day:string; at:number; cents:bigint|null; final?:boolean }
+export function closingRules(entries: Pick<RTrade,'id'|'day'|'utc'>[], closes: DisciplineClose[],
+    rules: RuleSet, unallocated: boolean, from='', to='9999-12-31') {
+  const list: Violation[] = [];
+  const daily=rules.max_daily_loss, count=rules.max_losses_day;
+  if (!pos(daily) && !pos(count)) return {list,complete:true};
+  if (unallocated) return {list,complete:false};
+  const minor=daily == null ? 0 : Math.round(daily*100);
+  if (!Number.isSafeInteger(minor) || (pos(daily) && minor/100!==daily)) return {list,complete:false};
+  let complete=true;
+  const groups=new Map<string,DisciplineClose[]>();
+  for (const row of closes) {
+    const group=groups.get(row.day);if (group) group.push(row); else groups.set(row.day,[row]);
+  }
+  const totals=new Map<number,bigint|null>(), last=new Map<number,number>();
+  for (const row of closes) {
+    const before=totals.get(row.id);
+    totals.set(row.id,row.cents===null || before===null ? null : (before??0n)+row.cents);
+    last.set(row.id,Math.max(row.at,last.get(row.id)??row.at));
+  }
+  for (const [day,rows] of groups) {
+    if (from && (day<from || day>to)) continue;
+    const times=new Map<number,DisciplineClose[]>();
+    for (const row of rows) {const batch=times.get(row.at);if (batch) batch.push(row);else times.set(row.at,[row]);}
+    let exceeded=false;
+    let running:bigint|null=0n,hit:number|null=null,lossHit:number|null=null,losses=0;
+    for (const [at,batch] of [...times].sort((a,b)=>a[0]-b[0])) {
+      for (const row of batch) {
+        if (row.cents===null) {running=null;complete=false;}
+        else if (running!==null) running+=row.cents;
+      }
+      if (running!==null && pos(daily) && running < -BigInt(minor)) exceeded=true;
+      for (const id of new Set(batch.map(r=>r.id))) {
+        if (last.get(id)===at && pos(count) && totals.get(id)===null) complete=false;
+        if (batch.some(row=>row.id===id && row.final!==false) && last.get(id)===at && totals.get(id)!=null && totals.get(id)!<0n) losses++;
+      }
+      if (running!==null && pos(daily) && running<=-BigInt(minor) && hit===null) hit=at;
+      if (pos(count) && losses>=count! && lossHit===null) lossHit=at;
+    }
+    const after=(at:number)=>entries.filter(e=>e.day===day && e.utc>at).map(e=>e.id);
+    if (entries.some(e=>e.day===day && (e.utc===hit || e.utc===lossHit))) complete=false;
+    if (hit!==null) {
+      const ids=after(hit);
+      if (exceeded || ids.length) list.push({day,rule:'max_daily_loss',
+        trade_ids:ids,detail:ids.length ? ids.length+' entries after the confirmed realized daily loss limit' : 'Confirmed realized loss reached the daily limit'});
+    }
+    if (lossHit!==null) {
+      const ids=after(lossHit);
+      if (ids.length) list.push({day,rule:'max_losses_day',trade_ids:ids,detail:ids.length+' entries after the confirmed losing-trade limit'});
+    }
+  }
+  return {list,complete};
+}
+
 // ------------------------------------------------------------------ debriefs
 export const EMOTIONS = ['calm', 'confident', 'fomo', 'fearful', 'revenge', 'bored', 'tired', 'greedy'] as const;
 export type Emotion = typeof EMOTIONS[number];
@@ -78,8 +146,8 @@ const group = (rows: DebriefRow[], key: (r: DebriefRow) => string | null): Group
   const m = new Map<string, DebriefRow[]>();
   for (const r of rows) { const k = key(r); if (k == null) continue; const a = m.get(k) ?? []; a.push(r); m.set(k, a); }
   return [...m.entries()].map(([k, a]) => {
-    const total = a.reduce((s, r) => s + r.pnl, 0);
-    return { key: k, n: a.length, winRate: (100 * a.filter(r => r.pnl > 0).length) / a.length, avgPnl: total / a.length, total };
+    const {total,mean} = reportAmounts(a.map(row=>row.pnl));
+    return { key: k, n: a.length, winRate: (100 * a.filter(r => r.pnl > 0).length) / a.length, avgPnl: mean!, total };
   }).sort((x, y) => y.n - x.n);
 };
 /** Results by emotion, by "followed my plan" and by "would take it again". */
@@ -93,7 +161,7 @@ export function debriefStats(rows: DebriefRow[]) {
 }
 
 // ------------------------------------------------------------------ discipline score, XP, streaks
-export interface DayInfo { day: string; trades: number; debriefed: number; violations: number; plan: boolean; review: boolean }
+export interface DayInfo { realization?:boolean; day: string; trades: number; debriefed: number; violations: number; plan: boolean; review: boolean }
 export const XP = { trade: 10, debrief: 15, plan: 15, review: 50, cleanDay: 20, violation: -25 };
 export const LEVELS = [
   { name: 'New', xp: 0 }, { name: 'Learning', xp: 100 }, { name: 'Steady', xp: 250 }, { name: 'Focused', xp: 450 },
@@ -124,7 +192,7 @@ export function disciplineSummary(days: DayInfo[], today: string, xpFrom = '') {
   const sorted = [...days].sort((a, b) => a.day.localeCompare(b.day));
   // XP is earned from xpFrom on (imported history does not count), the score and streaks use all days
   const xp = Math.max(0, sorted.filter(d => d.day >= xpFrom).reduce((a, d) => a + dayXp(d), 0));
-  const tradingDays = sorted.filter(d => d.trades > 0);
+  const tradingDays = sorted.filter(d => d.trades > 0 || d.realization);
   const last = tradingDays.slice(-20);
   let score: number | null = null;
   if (last.length) {

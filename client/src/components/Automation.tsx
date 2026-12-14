@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Settings2 } from 'lucide-react';
 import axios from 'axios';
 import '../styles/Automation.css';

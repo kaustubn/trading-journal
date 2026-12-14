@@ -101,6 +101,7 @@ export class DrawingController {
   /** Number of points placed so far on a path that is being drawn (for the hint). */
   get pathPoints(): number { return this.manual && this.manual.tool === 'path' ? Math.max(0, this.manual.pts.length - 1) : 0; }
   private measureFrom: Partial<Point> | null = null;
+  private restartTimer?: number;
   private unsubscribe: () => void;
 
   private onChange: () => void;
@@ -110,6 +111,7 @@ export class DrawingController {
     private view: DrawView,
     private store: DrawingStore,
     onChange: () => void,
+    private onIncomplete?: () => void,
   ) {
     // every state change also re-checks the two drawing rules (chart frozen while placing, only the selected drawing moves)
     this.onChange = () => { this.syncInteraction(); onChange(); };
@@ -120,7 +122,7 @@ export class DrawingController {
     });
     if (store.loaded) this.sync();
   }
-  dispose() { this.unsubscribe(); this.chart.setScrollEnabled(true); }
+  dispose() { window.clearTimeout(this.restartTimer); this.unsubscribe(); this.chart.setScrollEnabled(true); }
 
   /** Like TradingView: the chart does not pan while a drawing is being placed (any drawing can be grabbed and
    *  dragged straight away, selected or not). */
@@ -364,7 +366,13 @@ export class DrawingController {
     const points: DPoint[] = o.points
       .filter(p => typeof p.timestamp === 'number' && typeof p.value === 'number')
       .map(p => ({ t: p.timestamp!, p: toTick(p.value!) }));
-    if (!draft || !points.length) { this.chart.removeOverlay({ id: o.id }); this.onChange(); return; }
+    // KLineCharts can finish a draft early on a rapid double-click.
+    if (!draft || points.length < TOOLS[draft.tool].steps - 1) {
+      this.onIncomplete?.();
+      this.chart.removeOverlay({ id: o.id });
+      this.onChange();
+      return;
+    }
     this.addNew(draft, o.id, points);
   }
 
@@ -383,7 +391,7 @@ export class DrawingController {
     this.selected = this.stayDrawing ? null : d.id;
     this.justCreated = d.id;
     this.store.commit([...this.store.drawings, d]);
-    if (this.stayDrawing && d.tool !== 'text' && d.tool !== 'callout') window.setTimeout(() => { if (!this.active) this.start(d.tool); }, 0);
+    if (this.stayDrawing && d.tool !== 'text' && d.tool !== 'callout') this.restartTimer = window.setTimeout(() => { if (!this.active) this.start(d.tool); }, 0);
   }
 
   /** A drawing was dragged: read its new points back, keeping full precision for untouched points. */
@@ -416,7 +424,7 @@ export class DrawingController {
       // grabbing a drawing selects it (like TradingView), so Delete / the edit bar work right after a drag
       onPressedMoveStart: ({ overlay }) => { if (overlay.id !== this.draftId && this.selected !== overlay.id) { this.selected = overlay.id; this.onChange(); } },
       onPressedMoveEnd: ({ overlay }) => this.moved(overlay as Overlay<Drawing>),
-      onSelected: ({ overlay }) => { if (overlay.id !== this.draftId) { this.selected = overlay.id; this.onChange(); } },
+      onSelected: ({ overlay }) => { if (overlay.id !== this.draftId && this.selected !== overlay.id) { this.selected = overlay.id; this.onChange(); } },
       onDeselected: ({ overlay }) => { if (this.selected === overlay.id) { this.selected = null; this.onChange(); } },
     };
   }

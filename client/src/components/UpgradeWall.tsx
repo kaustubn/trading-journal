@@ -1,4 +1,3 @@
-import React from 'react';
 import { Compass, HeartPulse, Trophy, Layers, Infinity as InfinityIcon } from 'lucide-react';
 import './UpgradeWall.css';
 

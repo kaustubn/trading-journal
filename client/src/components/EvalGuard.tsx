@@ -8,7 +8,7 @@ import type { EvalStatus, GuardStatus } from '../../../src/shared/evalGuard';
 // the panel says whether to keep trading, slow down, or stop for today. Read-only — never places orders.
 
 interface GuardData {
-  today: string;
+  today: string | null;
   closes: { day: string; balance: number }[];
   ignored?: { count: number; days: string[] } | null;
   status: EvalStatus | null;
@@ -34,7 +34,7 @@ const sm = (x: number | null | undefined) => signedMoney(x, dp(x));
 export default function EvalGuard({ token, accountId, data, onChange }: {
   token: string; accountId: number; data: GuardData; onChange: () => void;
 }) {
-  const [day, setDay] = useState(data.today);
+  const [day, setDay] = useState(data.today ?? '');
   const [balance, setBalance] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -59,17 +59,48 @@ export default function EvalGuard({ token, accountId, data, onChange }: {
     catch { setError('Could not remove that close.'); }
   };
 
+  const closeByDay = new Map(data.closes.map(c => [c.day, c.balance]));
+  const closeEntry = <>
+      <div className="eg-entry">
+        <label>Closing balance from your broker</label>
+        <input type="date" value={day} max={data.today ?? undefined} onChange={e => setDay(e.target.value)} />
+        <input type="number" inputMode="decimal" step="0.01" placeholder="e.g. 25340.50" value={balance}
+          onChange={e => setBalance(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') save(); }} />
+        <button className="btn-primary" disabled={busy} onClick={save}>{closeByDay.has(day) ? 'Update' : 'Save'}</button>
+      </div>
+      {error && <div className="eg-error">{error}</div>}
+  </>;
+  const closeHistory = <>
+      {data.closes.length > 0 && (
+        <details className="eg-history">
+          <summary>Closing balances ({data.closes.length})</summary>
+          {[...data.closes].reverse().map(c => {
+            const check = s?.checks.find(x => x.day === c.day);
+            return (
+              <div key={c.day} className="eg-row">
+                <span>{c.day}</span><span>{money(c.balance, 2)}</span>
+                <span className={(check?.closePnl ?? 0) >= 0 ? 'positive' : 'negative'}>{check?.closePnl != null ? signedMoney(check.closePnl, 2) : ''}</span>
+                <button className="eg-del" title="Remove" onClick={() => remove(c.day)}><Trash2 className="ic-sm" /></button>
+              </div>
+            );
+          })}
+        </details>
+      )}
+  </>;
+
   if (!s) {
     return (
       <div className="eval-guard">
         <div className="eg-head"><Gauge className="ic-sm" /> Eval Guard</div>
-        <p className="pf-hint">Set a starting balance and max drawdown above to use the guard.</p>
+        <p className="pf-hint">Verified standing is unavailable. You can still record a dated broker close.</p>
+        {closeEntry}
+        {closeHistory}
       </div>
     );
   }
 
   const flagged = s.checks.filter(c => c.flagged);
-  const closeByDay = new Map(data.closes.map(c => [c.day, c.balance]));
+
   return (
     <div className={`eval-guard eg-${s.status.toLowerCase()}`}>
       <div className="eg-head">
@@ -118,14 +149,7 @@ export default function EvalGuard({ token, accountId, data, onChange }: {
         </div>
       </div>
 
-      <div className="eg-entry">
-        <label>Closing balance from your broker</label>
-        <input type="date" value={day} max={data.today} onChange={e => setDay(e.target.value)} />
-        <input type="number" inputMode="decimal" step="0.01" placeholder="e.g. 25340.50" value={balance}
-          onChange={e => setBalance(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') save(); }} />
-        <button className="btn-primary" disabled={busy} onClick={save}>{closeByDay.has(day) ? 'Update' : 'Save'}</button>
-      </div>
-      {error && <div className="eg-error">{error}</div>}
+      {closeEntry}
 
       {flagged.length > 0 && (
         <div className="eg-flags">
@@ -137,21 +161,7 @@ export default function EvalGuard({ token, accountId, data, onChange }: {
         </div>
       )}
 
-      {data.closes.length > 0 && (
-        <details className="eg-history">
-          <summary>Closing balances ({data.closes.length})</summary>
-          {[...data.closes].reverse().map(c => {
-            const check = s.checks.find(x => x.day === c.day);
-            return (
-              <div key={c.day} className="eg-row">
-                <span>{c.day}</span><span>{money(c.balance, 2)}</span>
-                <span className={(check?.closePnl ?? 0) >= 0 ? 'positive' : 'negative'}>{check?.closePnl != null ? signedMoney(check.closePnl, 2) : ''}</span>
-                <button className="eg-del" title="Remove" onClick={() => remove(c.day)}><Trash2 className="ic-sm" /></button>
-              </div>
-            );
-          })}
-        </details>
-      )}
+      {closeHistory}
     </div>
   );
 }

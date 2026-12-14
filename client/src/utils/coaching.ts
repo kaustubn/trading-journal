@@ -3,7 +3,7 @@
 // No AI / no paid API: every rule is a plain threshold on Kay's data.
 // Thresholds are named constants so they are easy to tune (and are
 // documented in DESIGN_REVIEW.md).
-import { money, num } from './format';
+import { money, num, profitFactorDisplay } from './format';
 
 export const RULES = {
   MIN_TRADES: 20,            // below this, numbers are noise: ask for more data
@@ -52,10 +52,25 @@ export function buildInsights(d: CoachData): { headline: string | null; insights
   const out: Insight[] = [];
   const practice: CoachLink[] = d.isAdmin ? [{ label: 'Practise on Market Chart', view: 'marketchart' }] : [];
 
-  if (!o || !o.hasData || total < RULES.MIN_TRADES) {
+  if (!o || o.incomplete) {
+    const count = num(o?.unallocated);
+    const title = !o ? 'Trade summary unavailable'
+      : count ? `${count} unallocated trade${count === 1 ? '' : 's'}`
+      : 'Verified net P&L unavailable';
+    out.push({
+      id: 'more-data', severity: 'info', impact: 0, title,
+      why: !o ? 'The overview could not be loaded.'
+        : count ? 'The journal contains trades without a verified closing session. They stay outside dated totals.'
+        : 'Some records lack complete amounts, fees or currency evidence.',
+      action: !o ? 'Try loading the dashboard again.' : 'Review the trade log before using these totals.',
+      links: [{ label: 'Open trade log', view: 'data' }],
+    });
+    return { headline: null, insights: out, enoughData: false };
+  }
+  if (!o.hasData || total < RULES.MIN_TRADES) {
     out.push({
       id: 'more-data', severity: 'info', impact: 0,
-      title: total ? `Only ${total} trades so far — keep logging` : 'No trades logged yet',
+      title: total ? `Only ${total} trade${total === 1 ? '' : 's'} so far — keep logging` : 'No completed trades in this view',
       why: `Patterns only become reliable after about ${RULES.MIN_TRADES}–30 trades. Before that, one lucky or unlucky trade swings every number.`,
       action: 'Import your broker CSV or add each trade after you close it. Tag the setup and how you felt — that is what the coach reads.',
       links: [{ label: 'Open trade log', view: 'data' }, { label: 'Plan tomorrow', view: 'premarket' }],
@@ -66,8 +81,8 @@ export function buildInsights(d: CoachData): { headline: string | null; insights
   // Headline: one sentence on where he stands overall
   const exp = num(o.expectancy);
   const headline = exp >= 0
-    ? `Each trade is worth ${money(exp, 0)} on average (profit factor ${pf(o.profitFactor)}). Protect what works and trim what doesn't.`
-    : `Each trade currently loses ${money(Math.abs(exp), 0)} on average (profit factor ${pf(o.profitFactor)}). Fix the biggest leak below first — one change at a time.`;
+    ? `Each trade is worth ${money(exp, 0)} on average (profit factor ${profitFactorDisplay(o).text}). Protect what works and trim what doesn't.`
+    : `Each trade currently loses ${money(Math.abs(exp), 0)} on average (profit factor ${profitFactorDisplay(o).text}). Fix the biggest leak below first — one change at a time.`;
 
   // 1. Rule breaks (tagged by Kay) — avoidable losses get priority
   const rb = (d.tags || []).filter((t: any) => RULES.RULE_BREAK_RE.test(String(t.key)));

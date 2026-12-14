@@ -1,9 +1,11 @@
+import { executionReport, executionStatistics } from '../services/executionReports';
+import {getPropStatus} from '../services/propStatus';
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import pool from '../db';
 import { encrypt } from '../utils/crypto';
 import { getPlan, FREE_MAX_ACCOUNTS } from '../middleware/plan';
-import { drawdownFloor, bufferLevel, DdType } from '../shared/propRules';
+import { bufferLevel, DdType } from '../shared/propRules';
 import { computeEvalStatus, splitByWindow } from '../shared/evalGuard';
 
 // Optional positive money input: undefined = not sent, null = cleared, number = value. Anything else is invalid.
@@ -327,214 +329,45 @@ router.put('/accounts/:id/prop-rules', async (req: Request, res: Response) => {
 
 // Live prop-firm standing: computes equity curve from trades vs the account's rules
 router.get('/accounts/:id/prop-status', async (req: Request, res: Response) => {
+  const valid = (raw: unknown) => typeof raw === 'string' && /^[1-9]\d*$/.test(raw) && Number(raw) <= 2147483647;
+  if (!valid(req.params.id) || (req.query.attempt !== undefined && !valid(req.query.attempt)))
+    return res.status(400).json({error:'Invalid account or attempt'});
+  const id=Number(req.params.id), owner=req.userId!, attempt=req.query.attempt === undefined ? undefined : Number(req.query.attempt);
+  const client=await pool.connect();
   try {
-    const { id } = req.params;
-    const user_id = req.userId;
-
-    const { attempt } = req.query;
-
-    const acc = await pool.query(
-      `SELECT prop_starting_balance, prop_profit_target, prop_max_drawdown,
-              prop_daily_loss_limit, prop_trailing, prop_consistency_pct, prop_min_trading_days,
-              day_boundary_hour, cost_per_trade, micro_cost_per_trade, prop_dd_type, prop_lock_at_start, prop_preset,
-              prop_lock_trigger, prop_lock_floor, prop_daily_stop
-       FROM accounts WHERE id = $1 AND user_id = $2`,
-      [id, user_id]
-    );
-    if (acc.rows.length === 0) return res.status(403).json({ error: 'Account not found' });
-    const rules = acc.rows[0];
-
-    if (rules.prop_starting_balance === null) {
-      return res.json({ data: { configured: false } });
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const standing=await getPropStatus(id,owner,attempt,new Date(),client);
+    if (!standing || (attempt !== undefined && standing.attemptId !== attempt)) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({error:'Account or attempt unavailable'});
     }
-
-    // Match the calendar exactly: net-of-commission P&L, grouped by the account's session day.
-    const boundary = Number(rules.day_boundary_hour) || 0;
-    const shiftHrs = (boundary > 0 && boundary < 24) ? 24 - boundary : 0;
-    const dateExpr = shiftHrs > 0 ? `DATE(entry_time + interval '${shiftHrs} hours')` : `DATE(entry_time)`;
-    const miniRate = Number(rules.cost_per_trade) || 0;
-    const microRate = Number(rules.micro_cost_per_trade) || miniRate;
-    const microPat = '^M(NQ|ES|YM|2K|CL|GC|BT|ET|CD|BP|JY|6E)';
-    const commExpr = miniRate > 0
-      ? ` - (CASE WHEN upper(regexp_replace(symbol,'^[A-Z_]+:','')) ~ '${microPat}' THEN ${microRate} ELSE ${miniRate} END)`
-      : '';
-
-    // Optionally scope to one challenge run (attempt)
-    const trParams: any[] = [id];
-    let attemptFilter = '';
-    if (attempt) { trParams.push(attempt); attemptFilter = ` AND attempt_id = $${trParams.length}`; }
-
-    // Ordered net-P&L trades → equity curve, bucketed by session day
-    const tr = await pool.query(
-      `SELECT (pnl${commExpr}) AS pnl, to_char(${dateExpr},'YYYY-MM-DD') AS d FROM trades
-       WHERE account_id = $1 AND pnl IS NOT NULL${attemptFilter}
-       ORDER BY entry_time ASC, id ASC`,
-      trParams
-    );
-
-    const start = Number(rules.prop_starting_balance);
-    let equity = start;
-    let peak = start;
-    const dayMap = new Map<string, number>();
-    for (const row of tr.rows) {
-      equity += Number(row.pnl);
-      if (equity > peak) peak = equity;
-      dayMap.set(row.d, (dayMap.get(row.d) || 0) + Number(row.pnl));
-    }
-    const netPnl = equity - start;
-
-    // Today's P&L (net, same session-day + attempt scope)
-    const todayRes = await pool.query(
-      `SELECT COALESCE(SUM(pnl${commExpr}),0) AS today, COUNT(*)::int AS n, to_char(CURRENT_DATE,'YYYY-MM-DD') AS today_day FROM trades
-       WHERE account_id = $1 AND pnl IS NOT NULL AND ${dateExpr} = CURRENT_DATE${attemptFilter}`,
-      trParams
-    );
-    const todayPnl = Number(todayRes.rows[0].today);
-
-    const target = rules.prop_profit_target !== null ? Number(rules.prop_profit_target) : null;
-    const maxDd = rules.prop_max_drawdown !== null ? Number(rules.prop_max_drawdown) : null;
-    const dailyLimit = rules.prop_daily_loss_limit !== null ? Number(rules.prop_daily_loss_limit) : null;
-    const trailing = rules.prop_trailing;
-
-    // Drawdown floor by type (src/shared/propRules.ts): EOD trails end-of-day highs, intraday trails every
-    // closed-trade high, static never moves; lockAtStart stops a trailing floor at the starting balance.
-    const ddType: DdType = rules.prop_dd_type === 'eod' || rules.prop_dd_type === 'static' || rules.prop_dd_type === 'intraday'
-      ? rules.prop_dd_type : (trailing === false ? 'static' : 'intraday');
-    const lockAtStart = rules.prop_lock_at_start === true;
-    const fl = maxDd !== null ? drawdownFloor(tr.rows.map((r: any) => ({ day: r.d, pnl: Number(r.pnl) })), start, maxDd, ddType, lockAtStart) : null;
-    const ddFloor = fl ? fl.floor : null;
-    const ddHeadroom = ddFloor !== null ? equity - ddFloor : null; // $ left before breach
-    const losses = tr.rows.map((r: any) => Number(r.pnl)).filter((x: number) => x < 0);
-    const avgLoss = losses.length ? losses.reduce((a: number, x: number) => a + x, 0) / losses.length : null;
-    const level = ddHeadroom !== null && maxDd ? bufferLevel(ddHeadroom, maxDd) : null;
-    const ddBreached = ddHeadroom !== null ? ddHeadroom <= 0 : false;
-
-    const targetProgress = target !== null && target !== 0 ? (netPnl / target) * 100 : null;
-    const distanceToTarget = target !== null ? target - netPnl : null;
-    const targetReached = target !== null ? netPnl >= target : false;
-
-    const dailyHeadroom = dailyLimit !== null ? dailyLimit + todayPnl : null; // limit is positive $; breach if todayPnl <= -limit
-    const dailyBreached = dailyLimit !== null ? todayPnl <= -dailyLimit : false;
-
-    // --- Consistency rule: no single day may be more than X% of total profit ---
-    const consistencyPct = rules.prop_consistency_pct !== null ? Number(rules.prop_consistency_pct) : null;
-    // Best (largest) winning day
-    let bestDayProfit = 0, bestDayDate: string | null = null;
-    for (const [d, p] of dayMap) { if (p > bestDayProfit) { bestDayProfit = p; bestDayDate = d; } }
-    const profitDays = Array.from(dayMap.values()).filter(p => p > 0).length;
-    const totalProfit = netPnl > 0 ? netPnl : 0;
-
-    let consistency: any = null;
-    if (consistencyPct !== null) {
-      const bestDayShare = totalProfit > 0 ? (bestDayProfit / totalProfit) * 100 : null;
-      const consistencyPass = bestDayShare !== null ? bestDayShare <= consistencyPct : null;
-      // Total profit you'd need so the best day is within the limit (best stays fixed)
-      const minTotalForRule = consistencyPct > 0 ? bestDayProfit / (consistencyPct / 100) : null;
-      const extraProfitNeeded = minTotalForRule !== null ? Math.max(0, minTotalForRule - totalProfit) : null;
-      // Max a single day is allowed to contribute at current total
-      const maxDayAllowedNow = (consistencyPct / 100) * totalProfit;
-      // The check that actually gates passing: at the profit target, best day must be
-      // ≤ X% of the target (since total profit ≈ target when you pass).
-      const maxDayAtTarget = target !== null ? (consistencyPct / 100) * target : null;
-      const targetCapPass = maxDayAtTarget !== null && bestDayProfit > 0 ? bestDayProfit <= maxDayAtTarget : null;
-      consistency = {
-        rulePct: consistencyPct,
-        bestDayProfit: Number(bestDayProfit.toFixed(2)),
-        bestDayDate,
-        totalProfit: Number(totalProfit.toFixed(2)),
-        bestDayShare: bestDayShare !== null ? Number(bestDayShare.toFixed(1)) : null,
-        pass: consistencyPass,
-        maxDayAllowedNow: Number(maxDayAllowedNow.toFixed(2)),
-        minTotalForRule: minTotalForRule !== null ? Number(minTotalForRule.toFixed(2)) : null,
-        extraProfitNeeded: extraProfitNeeded !== null ? Number(extraProfitNeeded.toFixed(2)) : null,
-        target: target,
-        maxDayAtTarget: maxDayAtTarget !== null ? Number(maxDayAtTarget.toFixed(2)) : null,
-        targetCapPass,
-      };
-    }
-
-    // --- Minimum trading days ---
-    const minDays = rules.prop_min_trading_days !== null ? Number(rules.prop_min_trading_days) : null;
-    const tradingDays = dayMap.size;
-    const minDaysBlock = minDays !== null ? {
-      required: minDays,
-      tradedSoFar: tradingDays,
-      remaining: Math.max(0, minDays - tradingDays),
-      pass: tradingDays >= minDays,
-    } : null;
-
-    // --- Eval Guard: end-of-day closing balances typed from the broker are the truth (EOD drawdown only) ---
-    const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
-    let evalGuard: any = null;
-    if (ddType === 'eod' && maxDd !== null) {
-      const all = (await pool.query(
-        `SELECT to_char(day,'YYYY-MM-DD') AS day, balance FROM eval_closes WHERE account_id = $1 ORDER BY day`, [id]))
-        .rows.map((r: any) => ({ day: r.day as string, balance: Number(r.balance) }));
-      // Scope to the selected attempt's dates, but report what is left out instead of hiding it silently.
-      let closes = all, ignored: { count: number; days: string[] } | null = null;
-      if (attempt) {
-        const win = await pool.query(
-          `SELECT to_char(DATE(started_at),'YYYY-MM-DD') AS from_day, to_char(DATE(ended_at),'YYYY-MM-DD') AS to_day
-           FROM account_attempts WHERE id = $1 AND account_id = $2`, [attempt, id]);
-        if (win.rows.length) {
-          const split = splitByWindow(all, win.rows[0].from_day, win.rows[0].to_day ?? null);
-          closes = split.inside;
-          if (split.outside.length) ignored = { count: split.outside.length, days: split.outside.map(c => c.day) };
-        }
+    const numbers=(await client.query('SELECT prop_lock_trigger,prop_lock_floor,prop_daily_stop FROM accounts WHERE id=$1 AND user_id=$2',[id,owner])).rows[0];
+    const money=(v:unknown)=>v == null ? null : Number(v);
+    const config={lockTrigger:money(numbers.prop_lock_trigger),lockFloor:money(numbers.prop_lock_floor),dailyStop:money(numbers.prop_daily_stop)};
+    let evalGuard=null;
+    if (standing.ddType==='eod' && standing.maxDrawdown!=null) {
+      const all=(await client.query(`SELECT to_char(day,'YYYY-MM-DD') AS day,balance FROM eval_closes WHERE account_id=$1 ORDER BY day`,[id])).rows.map(r=>({day:String(r.day),balance:Number(r.balance)}));
+      let closes=all, ignored=null;
+      if (attempt!==undefined) {
+        const win=(await client.query(`SELECT to_char(started_at,'YYYY-MM-DD') AS first,to_char(ended_at,'YYYY-MM-DD') AS last FROM account_attempts WHERE account_id=$1 AND id=$2`,[id,attempt])).rows[0];
+        const split=splitByWindow(all,win.first,win.last);
+        closes=split.inside;
+        if(split.outside.length) ignored={count:split.outside.length,days:split.outside.map(c=>c.day)};
       }
-      const todayDay: string = todayRes.rows[0].today_day;
-      const status = computeEvalStatus({
-        start, target: target ?? 0, maxLoss: maxDd,
-        lockTrigger: num(rules.prop_lock_trigger), lockFloor: num(rules.prop_lock_floor),
-        consistencyPct, dailyLossLimit: dailyLimit, dailyStop: num(rules.prop_daily_stop),
-      }, closes,
-      { day: todayDay, pnl: Number(todayRes.rows[0].n) > 0 ? todayPnl : null },
-      Object.fromEntries(dayMap));
-      evalGuard = { config: { lockTrigger: num(rules.prop_lock_trigger), lockFloor: num(rules.prop_lock_floor),
-        dailyStop: num(rules.prop_daily_stop) }, today: todayDay, closes, ignored, status };
+      const today=standing.firmToday;
+      const status=today && standing.startingBalance!=null && standing.target!=null ? computeEvalStatus({
+        ...config,start:Number(standing.startingBalance),target:Number(standing.target),maxLoss:Number(standing.maxDrawdown),
+        consistencyPct:money(standing.consistencyPct),dailyLossLimit:money(standing.dailyLossLimit)
+      },closes,{day:today,pnl:standing.todayPnl}) : null;
+      evalGuard={config,today,closes,ignored,status};
     }
-
-    res.json({
-      data: {
-        configured: true,
-        trailing,
-        ddType,
-        lockAtStart,
-        floorLocked: fl ? fl.locked : false,
-        preset: rules.prop_preset ?? null,
-        avgLoss,
-        bufferLevel: level,
-        startingBalance: start,
-        equity,
-        peak,
-        netPnl,
-        todayPnl,
-        target,
-        targetProgress,
-        distanceToTarget,
-        targetReached,
-        maxDrawdown: maxDd,
-        drawdownFloor: ddFloor,
-        drawdownHeadroom: ddHeadroom,
-        drawdownBreached: ddBreached,
-        dailyLossLimit: dailyLimit,
-        dailyHeadroom,
-        dailyBreached,
-        tradeCount: tr.rows.length,
-        tradingDays,
-        profitDays,
-        consistency,
-        minDays: minDaysBlock,
-        evalGuard,
-        lockTrigger: num(rules.prop_lock_trigger),
-        lockFloor: num(rules.prop_lock_floor),
-        dailyStop: num(rules.prop_daily_stop),
-      },
-    });
-  } catch (error: any) {
-    console.error('Prop status error:', error);
-    res.status(500).json({ error: 'Failed to compute prop status' });
-  }
+    await client.query('COMMIT');
+    const level=standing.drawdownBreached===true ? 'breached' : standing.drawdownHeadroom!==null && standing.maxDrawdown>0 ? bufferLevel(standing.drawdownHeadroom,Number(standing.maxDrawdown)) : null;
+    res.json({data:{...standing,...config,evalGuard,bufferLevel:level}});
+  } catch {
+    await client.query('ROLLBACK').catch(()=>{});
+    res.status(500).json({error:'Failed to compute prop status'});
+  } finally {client.release();}
 });
 
 // Eval Guard: record the broker's end-of-day closing balance for a day (upsert)
@@ -574,37 +407,17 @@ router.delete('/accounts/:id/eval-closes/:day', async (req: Request, res: Respon
   }
 });
 
-// Get account stats
+
 router.get('/accounts/:id/stats', async (req: Request, res: Response) => {
   try {
-    const { id } = req.params;
-    const user_id = req.userId;
+    const account = Number(req.params.id);
+    if (!Number.isSafeInteger(account) || account <= 0) return res.status(400).json({ error: 'Invalid account' });
 
-    // Verify user owns this account
-    const accountCheck = await pool.query(
-      'SELECT id FROM accounts WHERE id = $1 AND user_id = $2',
-      [id, user_id]
-    );
+    const report = await executionReport(req.userId!, account, null);
+    if (!report.owned) return res.status(403).json({ error: 'Unauthorized' });
 
-    if (accountCheck.rows.length === 0) {
-      return res.status(403).json({ error: 'Unauthorized' });
-    }
-
-    const result = await pool.query(
-      `SELECT
-        COUNT(*) as total_trades,
-        SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) as wins,
-        SUM(CASE WHEN pnl < 0 THEN 1 ELSE 0 END) as losses,
-        SUM(pnl) as total_pnl,
-        AVG(pnl) as avg_pnl,
-        MAX(pnl) as max_win,
-        MIN(pnl) as max_loss
-       FROM trades
-       WHERE account_id = $1`,
-      [id]
-    );
-
-    res.json({ data: result.rows[0] });
+    const stats = executionStatistics(report.dated, report.unallocated.length);
+    res.json({ data: { ...stats, max_win: stats.best_trade, max_loss: stats.worst_trade } });
   } catch (error) {
     console.error('Error fetching stats:', error);
     res.status(500).json({ error: 'Failed to fetch stats' });

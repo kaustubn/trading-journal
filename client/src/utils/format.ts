@@ -40,3 +40,15 @@ export function pct(value: unknown, decimals = 1): string {
 export function arr<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
 }
+
+// Overview supplies a numeric ratio only when there is a loss to divide by.
+export function profitFactorDisplay(summary: { profitFactor?: unknown; profitFactorInfinite?: boolean }) {
+  const value = summary.profitFactor;
+  if (summary.profitFactorInfinite === true) {
+    return { value: null, text: 'n/a', reason: 'No losing trades' };
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return { value: null, text: 'n/a', reason: 'Ratio unavailable' };
+  }
+  return { value, text: value.toFixed(2), reason: '' };
+}

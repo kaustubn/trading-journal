@@ -352,7 +352,6 @@ let progress = '';
 export const edgeStatus = () => ({ running: !!running, progress });
 
 export async function latest(): Promise<EdgeResult | null> {
-  await pool.query(`CREATE TABLE IF NOT EXISTS edge_runs (id SERIAL PRIMARY KEY, run_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), result JSONB NOT NULL)`);
   const r = await pool.query('SELECT result FROM edge_runs ORDER BY id DESC LIMIT 1');
   return r.rows[0]?.result ?? null;
 }

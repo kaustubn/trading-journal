@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Wallet, Lightbulb, Star, ChevronDown, ChevronRight, Zap, ClipboardList, Flag, Banknote, Search } from 'lucide-react';
 import { FIRMS, STYLES, GLOSSARY, LAST_UPDATED, ACCOUNT_TYPES, Firm, SizeDetail } from '../data/propfirms';
 import CostCalculator from './CostCalculator';

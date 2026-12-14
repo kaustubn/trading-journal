@@ -380,7 +380,7 @@ export default function ChartPane({ index, tf, s, active, ws, onActivate }: Prop
     const ro = new ResizeObserver(() => chart.resize());
     ro.observe(box);
 
-    const ctl = new DrawingController(chart, viewOf(st, tfRef.current), ws.store, ws.redraw);
+    const ctl = new DrawingController(chart, viewOf(st, tfRef.current), ws.store, ws.redraw, () => ws.setError('Drawing incomplete. Select the tool again and place each required point.'));
     ctlRef.current = ctl;
     const view = new ReplayView(chart, ws.engine, () => ({ tf: tfRef.current, rth: sRef.current.rth }), k => barCbRef.current?.(k));
     viewRef.current = view;

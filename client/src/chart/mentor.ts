@@ -175,7 +175,7 @@ export const DETECTORS: Record<string, { name: string; describe: string; fn: Det
   orb: {
     name: 'Opening range breakout',
     describe: 'The 9:30–9:45 ET range; a bar body closes fully beyond it with size; stop back inside.',
-    fn: (bars, i, a, p) => {
+    fn: (bars, i, _analysis, p) => {
       const b = bars[i];
       const m = etMinutes(b.timestamp);
       let hi = -Infinity, lo = Infinity, have = false;

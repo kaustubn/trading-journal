@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import axios from 'axios';
+import { instrumentSpec } from '../../../src/shared/financialEngine';
 import '../styles/AddTradeModal.css';
 
 interface AddTradeModalProps {
@@ -18,6 +19,8 @@ export default function AddTradeModal({
   accountId
 }: AddTradeModalProps) {
   const [symbol, setSymbol] = useState('');
+  const futures = !!instrumentSpec(symbol);
+  const [side, setSide] = useState<'' | 'long' | 'short'>('');
   const [entryPrice, setEntryPrice] = useState('');
   const [entryTime, setEntryTime] = useState('');
   const [exitPrice, setExitPrice] = useState('');
@@ -34,10 +37,6 @@ export default function AddTradeModal({
     setLoading(true);
 
     try {
-      const pnl = exitPrice
-        ? (parseFloat(exitPrice) - parseFloat(entryPrice)) * parseInt(quantity)
-        : undefined;
-
       await axios.post(
         '/api/trades',
         {
@@ -47,7 +46,7 @@ export default function AddTradeModal({
           exit_price: exitPrice ? parseFloat(exitPrice) : null,
           exit_time: exitTime ? new Date(exitTime) : null,
           quantity: parseInt(quantity),
-          pnl,
+          ...(futures ? { side } : {}),
           setup_tag: setupTag,
           notes,
           account_id: accountId,
@@ -55,6 +54,7 @@ export default function AddTradeModal({
         { headers: { Authorization: `Bearer ${token}` } }
       );
 
+      setSide('');
       setSymbol('');
       setEntryPrice('');
       setEntryTime('');
@@ -82,6 +82,7 @@ export default function AddTradeModal({
         {error && <div className="error-message">{error}</div>}
 
         <form onSubmit={handleSubmit}>
+          {futures && <p role="status">Use the full delivery code and a USD account to record gross P&amp;L. Net stays unavailable without verified fees.</p>}
           <div className="form-row">
             <div className="form-group">
               <label>Symbol *</label>
@@ -89,11 +90,17 @@ export default function AddTradeModal({
                 type="text"
                 value={symbol}
                 onChange={(e) => setSymbol(e.target.value)}
-                placeholder="e.g., NQ, MNQ, ES"
+                placeholder="e.g., MNQZ2026, NQZ2026, ES"
                 required
               />
             </div>
             <div className="form-group">
+              {futures && <label>Side *
+                <select required value={side} onChange={e => setSide(e.target.value as typeof side)}>
+                  <option value="">Choose side</option>
+                  <option value="long">Long</option><option value="short">Short</option>
+                </select>
+              </label>}
               <label>Quantity *</label>
               <input
                 type="number"

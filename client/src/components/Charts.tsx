@@ -70,7 +70,7 @@ export default function Charts({ token, account_id, attempt }: ChartsProps & { a
     let cumulative = 0;
     let peak = 0;
 
-    return data.map((row, idx) => {
+    return data.map((row) => {
       cumulative += row.value;
       peak = Math.max(peak, cumulative);
       const drawdown = cumulative - peak;

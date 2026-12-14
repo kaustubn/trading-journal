@@ -14,7 +14,7 @@ setInterval(() => {
       cache.delete(key);
     }
   }
-}, 10 * 60 * 1000);
+}, 10 * 60 * 1000).unref();
 
 export const cacheService = {
   // Get from cache

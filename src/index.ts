@@ -1,12 +1,12 @@
-import dotenv from 'dotenv';
-dotenv.config();
+import { schedulerJobs } from './services/alertScheduler';
 
 import path from 'path';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
-import { initializeDB } from './db';
+import pool from './db';
+import { verifyRuntimeSchema } from './db/runtimeSchema';
 import { verifyToken } from './middleware/auth';
 import rateLimit from './middleware/rateLimit';
 import authRouter from './api/auth';
@@ -30,6 +30,8 @@ import notesRouter from './api/notes';
 import diagnosisRouter from './api/diagnosis';
 import disciplineRouter from './api/discipline';
 import barsRouter from './api/bars';
+import { historicalRouter } from './api/historicalRead';
+import { requireAdmin } from './middleware/admin';
 import coachReplayRouter from './api/coachReplay';
 import chartSettingsRouter from './api/chartSettings';
 import chartDrawingsRouter from './api/chartDrawings';
@@ -51,6 +53,10 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
   process.exit(1);
 }
 
+if (!process.env.ENCRYPTION_KEY) {
+  console.error('Startup requires the existing encryption key.');
+  process.exit(1);
+}
 const app = express();
 const PORT = process.env.PORT || 5000;
 app.disable('x-powered-by');
@@ -67,8 +73,8 @@ app.use(helmet({
     directives: {
       defaultSrc: ["'self'"],
       scriptSrc: ["'self'", 'https://s3.tradingview.com'], // TradingView chart widget loader
-      styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-      fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      fontSrc: ["'self'", 'data:'],
       imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
       connectSrc: ["'self'"],
       frameSrc: ['https://*.tradingview.com', 'https://*.tradingview-widget.com'],
@@ -116,7 +122,8 @@ app.use('/api/calendar', calendarRouter); // own auth (import: admin)
 app.use('/api/habits', habitsRouter); // own auth
 app.use('/api/sizelab', sizelabRouter); // own auth; research trade lists stay out of the public code
 app.use('/api/goals', goalsRouter); // own auth
-app.use('/api/alerts', alertsRouter); // own auth (/tick is public: called by the scheduler)
+app.use('/api/alerts', alertsRouter); // own auth (scheduler uses a separate service credential)
+app.use('/api/historical', historicalRouter(verifyToken, requireAdmin));
 app.use('/api/bars', barsRouter); // own auth (admin only); keep above the '/api' mounts
 app.use('/api/coach/replay', coachReplayRouter); // own auth (admin only)
 app.use('/api/chart/settings', chartSettingsRouter);
@@ -156,7 +163,7 @@ app.use('/api', (req, res) => { res.status(404).json({ error: 'Not found' }); })
 app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'Request too large' });
   if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON' });
-  console.error('[error]', req.method, req.path, err);
+  console.error('[error] request failed', req.method);
   res.status(500).json({ error: 'Server error' });
 });
 
@@ -168,12 +175,24 @@ app.get(/.*/, (req, res) => {
 // Initialize and start
 async function start() {
   try {
-    await initializeDB();
-    app.listen(PORT, () => {
+    await verifyRuntimeSchema(pool);
+    const server=app.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);
     });
+    let draining=false;
+    const stop=async()=>{
+      if(draining) return;
+      draining=true;
+      const jobs=schedulerJobs.drain();
+      const closed=new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+      await Promise.all([closed,jobs]);
+      await pool.end();
+    };
+    const onSignal=()=>{void stop().catch(()=>{console.error('Shutdown incomplete');process.exitCode=1;});};
+    process.once('SIGTERM',onSignal);
+    process.once('SIGINT',onSignal);
   } catch (error) {
-    console.error('Failed to start server:', error);
+    console.error('Server startup refused. Check the database role, schema and connection configuration.');
     process.exit(1);
   }
 }

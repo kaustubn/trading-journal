@@ -5,7 +5,8 @@
   "main": "index.js",
   "scripts": {
     "dev": "ts-node src/index.ts",
-    "build": "tsc",
+    "build": "tsc && npm --prefix client run typecheck && npm --prefix client run build && node scripts/publish-frontend.cjs",
+    "db:migrate": "node dist/db/migrate.js",
     "start": "node dist/index.js",
     "seed": "ts-node scripts/seedDemo.ts",
     "test": "node --test --require ts-node/register tests/*.test.ts"
@@ -33,9 +34,12 @@
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.3",
     "nodemailer": "^10.6.0",
-    "pg": "^8.22.0",
+    "pg": "8.22.0",
     "ts-node": "^10.9.2",
     "typescript": "^6.0.3",
     "web-push": "^3.6.7"
+  },
+  "engines": {
+    "node": "24.15.x"
   }
 }

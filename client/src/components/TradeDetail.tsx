@@ -164,8 +164,8 @@ export default function TradeDetail({ trade, onClose, onSaved }: TradeDetailProp
             <div className={`td-pnl ${pnl > 0 ? 'positive' : pnl < 0 ? 'negative' : ''}`}>
               {trade.pnl != null ? signedMoney(pnl, 2) : '—'}
               {rMultiple !== null && (
-                <span className={`r-badge ${rMultiple >= 0 ? 'positive' : 'negative'}`} title="Result in R: P&L ÷ money risked to the stop">
-                  {rMultiple >= 0 ? '+' : ''}{rMultiple.toFixed(2)}R
+                <span className={`r-badge ${rMultiple >= 0 ? 'positive' : 'negative'}`} title="Journal R uses stored P&L divided by planned price risk to the stop. Fees and slippage are excluded from the denominator.">
+                  {rMultiple >= 0 ? '+' : ''}{rMultiple.toFixed(2)}R · planned price risk
                 </span>
               )}
             </div>

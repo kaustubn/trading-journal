@@ -1,3 +1,4 @@
+import { instrumentSpec } from '../../../src/shared/financialEngine';
 // Drawing model for the market chart.
 // A drawing is stored with real times (UTC ms) and prices, independent of the
 // timeframe it was drawn on. To show it on the chart, each time is snapped to the
@@ -87,13 +88,12 @@ export const OVERLAY_TO_TOOL: Record<string, Tool> =
 export const COLORS = ['#2962ff', '#089981', '#f23645', '#ff9800', '#9c27b0', '#00bcd4', '#787b86', '#ffffff', '#131722'];
 
 // ---------- NQ contract maths ----------
-export const TICK = 0.25;
-export const POINT_VALUE: Record<Contract, number> = { NQ: 20, MNQ: 2 };
+export const TICK = instrumentSpec('NQ')!.tickSize;
+export const POINT_VALUE: Record<Contract, number> = { NQ: instrumentSpec('NQ')!.pointValue, MNQ: instrumentSpec('MNQ')!.pointValue };
 
-export const fmtPrice = (v: number) =>
-  v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-export const fmtUsd = (v: number) =>
-  `${v < 0 ? '−' : ''}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const chartNumber = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const fmtPrice = (v: number) => chartNumber.format(v);
+export const fmtUsd = (v: number) => `${v < 0 ? '−' : ''}$${chartNumber.format(Math.abs(v))}`;
 export const signed = (v: number, digits = 2) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(digits)}`;
 
 /** 1d 4h 35m — calendar time between two points. */

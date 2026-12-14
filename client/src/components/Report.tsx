@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
-import { num, money } from '../utils/format';
+import { num, money, profitFactorDisplay } from '../utils/format';
 import { Printer, Target } from 'lucide-react';
 import { buildInsights } from '../utils/coaching';
 import '../styles/Report.css';
@@ -34,6 +34,7 @@ export default function Report({ token, account_id, from, to, label, attempt }: 
   }, [account_id, from, to, attempt]);
 
   if (loading) return <div className="report loading">Building report…</div>;
+  if (ov?.incomplete) return <div className="report" role="status">Verified net P&amp;L unavailable. Some trades lack confirmed amounts or a closing session.</div>;
   if (!ov || !ov.hasData) return <div className="report"><p className="empty">No trades in this period. Pick a wider range above (for example <b>All time</b>).</p></div>;
 
   const topSetups = [...setups].sort((a, b) => b.totalPnl - a.totalPnl).slice(0, 3);
@@ -58,7 +59,7 @@ export default function Report({ token, account_id, from, to, label, attempt }: 
         <div className="rep-kpi"><div className="rk-l">Net P&L</div><div className={`rk-v ${num(ov.netAfterCharges) >= 0 ? 'positive' : 'negative'}`}>{money(ov.netAfterCharges, 0)}</div></div>
         <div className="rep-kpi"><div className="rk-l">Trades</div><div className="rk-v">{num(ov.totalTrades).toLocaleString()}</div></div>
         <div className="rep-kpi"><div className="rk-l">Win rate</div><div className="rk-v">{num(ov.winRate).toFixed(0)}%</div></div>
-        <div className="rep-kpi"><div className="rk-l">Profit factor</div><div className="rk-v">{num(ov.profitFactor).toFixed(2)}</div></div>
+        <div className="rep-kpi"><div className="rk-l">Profit factor</div><div className="rk-v">{profitFactorDisplay(ov).text}</div></div>
         <div className="rep-kpi"><div className="rk-l">Expectancy</div><div className={`rk-v ${num(ov.expectancy) >= 0 ? 'positive' : 'negative'}`}>{money(ov.expectancy, 0)}</div></div>
       </div>
 

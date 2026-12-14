@@ -2,8 +2,8 @@
 // Pure; tested in tests/coachRules.test.ts.
 
 export interface CTrade {
-  id: number; day: string;            // trading day
-  entry: number; exit: number | null; // epoch ms (UTC)
+  id: number; day: string | null;            // trading day
+  entry: number | null; exit: number | null; // epoch ms (UTC)
   pnl: number; qty: number | null; tags: string[];
 }
 
@@ -17,11 +17,18 @@ export interface Finding {
 
 const REVENGE_MIN = 5;
 
-export function coachFindings(trades: CTrade[], opts: { dailyLossLimit: number | null; blackout: { before: number; after: number } | null; releasesUtc: number[] }): Finding[] {
-  const ts = [...trades].sort((a, b) => a.entry - b.entry);
+export function coachFindings(trades: CTrade[], opts: { chronological?: boolean; dailyLossLimit: number | null; blackout: { before: number; after: number } | null; releasesUtc: number[] }): Finding[] {
+  const ts = [...trades].sort((a, b) => (a.entry ?? Infinity) - (b.entry ?? Infinity));
   const totalLoss = -ts.filter(t => t.pnl < 0).reduce((a, t) => a + t.pnl, 0);
   const byDay = new Map<string, CTrade[]>();
-  for (const t of ts) byDay.set(t.day, [...(byDay.get(t.day) ?? []), t]);
+  if (opts.chronological !== false) {
+    for (const t of ts) {
+      if (t.day === null || t.entry === null) continue;
+      const day = byDay.get(t.day);
+      if (day) day.push(t);
+      else byDay.set(t.day, [t]);
+    }
+  }
   const counts = [...byDay.values()].map(d => d.length).sort((a, b) => a - b);
   const medianPerDay = counts.length ? counts[Math.floor((counts.length - 1) / 2)] : 0;
   const overN = Math.max(3, medianPerDay * 2);
@@ -32,7 +39,7 @@ export function coachFindings(trades: CTrade[], opts: { dailyLossLimit: number |
     day.forEach((t, i) => {
       const prev = day[i - 1];
       if (prev && prev.pnl < 0 && t.qty != null && prev.qty != null && t.qty > prev.qty) sets.size.push(t);
-      if (prev && prev.pnl < 0 && prev.exit != null && t.entry - prev.exit >= 0 && t.entry - prev.exit <= REVENGE_MIN * 60000) sets.revenge.push(t);
+      if (prev && prev.pnl < 0 && prev.exit != null && t.entry != null && t.entry - prev.exit >= 0 && t.entry - prev.exit <= REVENGE_MIN * 60000) sets.revenge.push(t);
       if (opts.dailyLossLimit && opts.dailyLossLimit > 0 && cum <= -opts.dailyLossLimit) sets.limit.push(t);
       if (i >= overN) sets.over.push(t);
       cum += t.pnl;
@@ -40,7 +47,8 @@ export function coachFindings(trades: CTrade[], opts: { dailyLossLimit: number |
   }
   for (const t of ts) {
     if (t.tags.some(x => /rule break/i.test(x))) sets.tagged.push(t);
-    if (opts.blackout && opts.releasesUtc.some(r => t.entry >= r - opts.blackout!.before * 60000 && t.entry < r + opts.blackout!.after * 60000)) sets.news.push(t);
+    const entry = t.entry;
+    if (entry !== null && opts.blackout && opts.releasesUtc.some(r => entry >= r - opts.blackout!.before * 60000 && entry < r + opts.blackout!.after * 60000)) sets.news.push(t);
   }
   const meta: Record<string, [string, string]> = {
     size: ['Bigger size right after a loss', 'Trades where you added contracts straight after a losing trade on the same day.'],

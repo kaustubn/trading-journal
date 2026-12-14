@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { canOpenOnChart, openOnChart } from '../utils/chartLink';
 import axios from 'axios';
 import { money, num } from '../utils/format';
@@ -6,6 +6,7 @@ import { useOptions, values } from '../utils/options';
 import { Download, CandlestickChart, ArrowUp, ArrowDown, Table2 } from 'lucide-react';
 import TradeDetail from './TradeDetail';
 import { EmptyState } from './ui';
+import { COLS, PAGE_SIZE as PAGE, sideOf, type SortKey } from '../../../src/shared/tradeLog';
 import './DataTable.css';
 
 interface Props {
@@ -15,28 +16,25 @@ interface Props {
   attempt?: number | null;
 }
 
-type SortKey = 'entry_time' | 'symbol' | 'pnl' | 'quantity' | 'setup_tag' | 'grade' | 'session' | 'test_type' | 'timeframe';
 
-const COLS: { key: SortKey | string; label: string; sortable?: boolean; right?: boolean }[] = [
-  { key: 'entry_time', label: 'Date / Time', sortable: true },
-  { key: 'symbol', label: 'Pair', sortable: true },
-  { key: 'quantity', label: 'Qty', sortable: true, right: true },
-  { key: 'entry_price', label: 'Entry', right: true },
-  { key: 'exit_price', label: 'Exit', right: true },
-  { key: 'pnl', label: 'P&L', sortable: true, right: true },
-  { key: 'setup_tag', label: 'Setup', sortable: true },
-  { key: 'grade', label: 'Grade', sortable: true },
-  { key: 'session', label: 'Session', sortable: true },
-  { key: 'test_type', label: 'Entry type', sortable: true },
-  { key: 'timeframe', label: 'TF', sortable: true },
-  { key: 'tf_align', label: 'Align', right: true },
-  { key: 'planned_rr', label: 'R:R' },
-  { key: 'tags', label: 'Tags' },
-  { key: 'notes', label: 'Notes' },
-];
+interface LogPage {
+  data: any[];
+  totals: { pnl: number | null; recordedTotal:number|null; missing:number; wins: number; n: number; winRate: number|null };
+  setups: string[]; revision: string; page: number; sourceCount: number;
+}
 
-export default function DataTable({ token, account_id, accountName, attempt }: Props) {
-  const [rows, setRows] = useState<any[]>([]);
+export default function DataTable(props: Props) {
+  return <AccountTradeLog key={JSON.stringify([props.account_id, props.attempt, props.token])} {...props} />;
+}
+
+function AccountTradeLog({ token, account_id, accountName, attempt }: Props) {
+  const [result, setResult] = useState<LogPage | null>(null);
+  const [error, setError] = useState('');
+  const [exportError, setExportError] = useState(false);
+  const [page, setPage] = useState(0);
+  const revision = useRef<string | undefined>(undefined);
+  const exportRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => exportRequest.current?.abort(), []);
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState('');
   const [f, setF] = useState<Record<string, string>>({ session: '', test_type: '', timeframe: '', setup_tag: '', grade: '', result: '' });
@@ -46,170 +44,49 @@ export default function DataTable({ token, account_id, accountName, attempt }: P
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
+    const controller = new AbortController();
     setLoading(true);
-    axios.get('/api/trades', {
-      headers: { Authorization: `Bearer ${token}` },
-      params: { account_id, attempt: attempt || undefined },
-    })
-      .then(r => setRows(r.data.data || []))
-      .catch(() => setRows([]))
-      .finally(() => setLoading(false));
-  }, [account_id, attempt, token, reload]);
-
-  // Long / short: from the tags if the import set them, else from the price move and the P&L sign
-  const sideOf = (t: any): string => {
-    const tags: string[] = t.tags || [];
-    if (tags.includes('Long')) return 'long';
-    if (tags.includes('Short')) return 'short';
-    const e = Number(t.entry_price), x = Number(t.exit_price), p = Number(t.pnl);
-    if (Number.isFinite(e) && Number.isFinite(x) && Number.isFinite(p) && x !== e && p !== 0) return (x - e) * p > 0 ? 'long' : 'short';
-    return '';
-  };
-  const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase();
-    let out = rows.filter(t => {
-      if (f.session && t.session !== f.session) return false;
-      if (f.test_type && t.test_type !== f.test_type) return false;
-      if (f.timeframe && t.timeframe !== f.timeframe) return false;
-      if (f.setup_tag && t.setup_tag !== f.setup_tag) return false;
-      if (f.grade && t.grade !== f.grade) return false;
-      if (f.result === 'win' && !(Number(t.pnl) > 0)) return false;
-      if (f.result === 'loss' && !(Number(t.pnl) < 0)) return false;
-      if (needle) {
-        const hay = [t.symbol, sideOf(t), t.setup_tag, t.session, t.test_type, t.timeframe, t.planned_rr,
-          (t.tags || []).join(' '), t.notes].join(' ').toLowerCase();
-        if (!hay.includes(needle)) return false;
+    setError('');
+    setExportError(false);
+    axios.get<LogPage>('/api/trades', {
+      signal: controller.signal, headers: { Authorization: `Bearer ${token}` },
+      params: { account_id, attempt: attempt || undefined, page, q, ...f, sort: sort.key, dir: sort.dir, locale: navigator.language, revision: revision.current },
+    }).then(({data}) => {
+      if (controller.signal.aborted) return;
+      revision.current = data.revision;
+      setResult(data);
+      setLoading(false);
+    }).catch(e => {
+      if (controller.signal.aborted) return;
+      setResult(null);
+      if (e.response?.status === 409) {
+        revision.current = undefined;
+        setPage(0);
+        setReload(n => n + 1);
+      } else {
+        setLoading(false);
+        setError('Could not load the trade log.');
       }
-      return true;
     });
-    const { key, dir } = sort;
-    out = [...out].sort((a, b) => {
-      const av = a[key], bv = b[key];
-      if (av == null && bv == null) return 0;
-      if (av == null) return 1;
-      if (bv == null) return -1;
-      if (key === 'pnl' || key === 'quantity') return (Number(av) - Number(bv)) * dir;
-      return String(av).localeCompare(String(bv)) * dir;
-    });
-    return out;
-  }, [rows, q, f, sort]);
+    return () => controller.abort();
+  }, [account_id, attempt, token, reload, page, q, f, sort]);
 
-  // Big accounts (backtests) hold tens of thousands of trades: draw one page of rows at a time.
-  // Filters, totals and CSV export still use every matching trade.
-  const PAGE = 200;
-  const [page, setPage] = useState(0);
-  useEffect(() => { setPage(0); }, [q, f, sort, rows]);
-  const pages = Math.max(1, Math.ceil(filtered.length / PAGE));
-  const pageRows = useMemo(() => filtered.slice(page * PAGE, page * PAGE + PAGE), [filtered, page]);
-
-  const totals = useMemo(() => {
-    const pnl = filtered.reduce((s, t) => s + Number(t.pnl || 0), 0);
-    const wins = filtered.filter(t => Number(t.pnl) > 0).length;
-    return { pnl, wins, n: filtered.length, winRate: filtered.length ? (wins / filtered.length) * 100 : 0 };
-  }, [filtered]);
-
-  const csvCell = (v: any) => {
-    const s = v == null ? '' : Array.isArray(v) ? v.join('; ') : String(v);
-    return `"${s.replace(/"/g, '""')}"`;
-  };
-
-  const downloadCsv = () => {
-    const header = COLS.map(c => c.label).join(',');
-    const lines = filtered.map(t => COLS.map(c => csvCell(t[c.key as string])).join(','));
-    const blob = new Blob([[header, ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${(accountName || 'trades').replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
-  const setFilter = (k: string, v: string) => setF(p => ({ ...p, [k]: p[k] === v ? '' : v }));
-  const toggleSort = (k: SortKey) => setSort(s => s.key === k ? { key: k, dir: s.dir === 1 ? -1 : 1 } : { key: k, dir: -1 });
-  const anyFilter = q.trim() !== '' || Object.values(f).some(Boolean);
-
-  const Chips = ({ label, k, list }: { label: string; k: string; list: string[] }) => (
-    list.length === 0 ? null : (
-      <div className="dt-frow">
-        <span className="dt-flabel">{label}</span>
-        <div className="dt-fchips">
-          {list.map(o => (
-            <button key={o} className={`dt-chip ${f[k] === o ? 'on' : ''}`} onClick={() => setFilter(k, o)}>{o}</button>
-          ))}
-        </div>
-      </div>
-    )
-  );
-
-  const setups = Array.from(new Set(rows.map(r => r.setup_tag).filter(Boolean))) as string[];
-
-  return (
-    <div className="datatable">
-      <div className="dt-head">
-        <p className="dt-sub">
-          {accountName || 'This account'}{attempt ? ' · the run selected on the Dashboard' : ' · all runs'}. Click any row to review and tag that trade.
-        </p>
-        <button className="dt-export" onClick={downloadCsv} disabled={filtered.length === 0}>
-          <Download className="ic-sm" /> Export CSV ({filtered.length.toLocaleString()})
-        </button>
-      </div>
-
-      <div className="dt-filters">
-        <input className="dt-search" value={q} onChange={e => setQ(e.target.value)}
-          placeholder="Search pair, setup, notes, tags…" />
-        <Chips label="Session" k="session" list={values(opts, 'session')} />
-        <Chips label="Entry type" k="test_type" list={values(opts, 'test_type')} />
-        <Chips label="Timeframe" k="timeframe" list={values(opts, 'timeframe')} />
-        <Chips label="Setup" k="setup_tag" list={setups} />
-        <Chips label="Grade" k="grade" list={['A', 'B', 'C']} />
-        <Chips label="Result" k="result" list={['win', 'loss']} />
-        {anyFilter && (
-          <button className="dt-clear" onClick={() => { setQ(''); setF({ session: '', test_type: '', timeframe: '', setup_tag: '', grade: '', result: '' }); }}>
-            Clear all filters
-          </button>
-        )}
-      </div>
-
-      <div className="dt-summary">
-        <span><b>{totals.n.toLocaleString()}</b> trades</span>
-        <span>Net <b className={totals.pnl >= 0 ? 'pos' : 'neg'}>{money(totals.pnl, 2)}</b></span>
-        <span>Win rate <b>{num(totals.winRate).toFixed(0)}%</b></span>
-      </div>
-
-      {loading ? (
-        <p className="dt-empty">Loading…</p>
-      ) : filtered.length === 0 ? (
-        rows.length === 0
-          ? <EmptyState icon={Table2} title="No trades in this account yet">Use <b>Import</b> in the top bar to load a broker CSV, or <b>Add trade</b> to log one by hand.</EmptyState>
-          : <p className="dt-empty">No trades match these filters. Clear a filter or the search box.</p>
-      ) : (
-        <div className="dt-wrap">
-          <table className="dt-table">
-            <thead>
-              <tr>
-                {COLS.map(c => (
-                  <th key={c.key as string} className={`${c.right ? 'r' : ''} ${c.sortable ? 'sortable' : ''}`}
-                    onClick={() => c.sortable && toggleSort(c.key as SortKey)}>
-                    {c.label}{sort.key === c.key ? (sort.dir === 1 ? <ArrowUp className="ic-sm dt-sort" /> : <ArrowDown className="ic-sm dt-sort" />) : ''}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {pageRows.map(t => (
+  const pageRows = result?.data ?? [];
+  const renderedRows = useMemo(() => pageRows.map(t => (
                 <tr key={t.id} className="dt-row" onClick={() => setOpen(t)} title="Click to review this trade">
                   <td className="nowrap">
                     {canOpenOnChart(t.symbol) && (
                       <button className="dt-chart-btn" title="Open on the market chart" aria-label="Open on the market chart" onClick={e => { e.stopPropagation(); openOnChart(t.id); }}><CandlestickChart className="ic-sm" /></button>
                     )}
-                    {new Date(t.entry_time).toLocaleString()}
+                    <button className="dt-review" aria-label={`Review ${t.symbol} trade ${t.id}`} onClick={e => { e.stopPropagation(); setOpen(t); }}>
+                      {t.entry_time && Number.isFinite(Date.parse(t.entry_time)) ? new Date(t.entry_time).toLocaleString() : 'Date unavailable'}
+                    </button>
                   </td>
                   <td className="strong">{t.symbol}{sideOf(t) && <span className={`dt-side ${sideOf(t)}`}>{sideOf(t) === 'long' ? 'L' : 'S'}</span>}</td>
                   <td className="r">{t.quantity}</td>
                   <td className="r">{t.entry_price != null ? num(t.entry_price).toFixed(2) : ''}</td>
                   <td className="r">{t.exit_price != null ? num(t.exit_price).toFixed(2) : ''}</td>
-                  <td className={`r strong ${Number(t.pnl) >= 0 ? 'pos' : 'neg'}`}>{t.pnl != null ? money(t.pnl, 2) : ''}</td>
+                  <td className={`r strong ${t.pnl == null || Number(t.pnl) === 0 ? '' : Number(t.pnl) > 0 ? 'pos' : 'neg'}`}>{t.pnl != null ? money(t.pnl, 2) : 'n/a'}</td>
                   <td className="nowrap">{t.setup_tag || ''}</td>
                   <td>{t.grade ? <span className={`dt-grade g-${t.grade}`}>{t.grade}</span> : ''}</td>
                   <td>{t.session || ''}</td>
@@ -220,22 +97,128 @@ export default function DataTable({ token, account_id, accountName, attempt }: P
                   <td className="dim">{(t.tags || []).join(', ')}</td>
                   <td className="dim dt-notes" title={t.notes || ''}>{t.notes || ''}</td>
                 </tr>
-              ))}
+              )), [pageRows]);
+  const totals = result?.totals ?? { pnl:null,recordedTotal:null,missing:0,n:0,winRate:null };
+  const current = result?.page ?? 0;
+  const pages = Math.max(1, Math.ceil(totals.n / PAGE));
+  const setups = result?.setups ?? [];
+  const downloadCsv = async () => {
+    setExportError(false);
+    exportRequest.current?.abort();
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    try {
+      const {data: blob} = await axios.get<Blob>('/api/trades', {
+        headers: { Authorization: `Bearer ${token}` }, responseType: 'blob', signal: controller.signal,
+        params: { account_id, attempt: attempt || undefined, page: 0, q, ...f, sort: sort.key, dir: sort.dir, locale: navigator.language, format: 'csv', revision: result?.revision },
+      });
+      if (controller.signal.aborted) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(accountName || 'trades').replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      if (axios.isAxiosError(e) && e.response?.status === 409) {
+        revision.current = undefined;
+        setPage(0);
+        setReload(n => n + 1);
+      } else setExportError(true);
+    }
+  };
+
+  const setFilter = (k: string, v: string) => { setPage(0); setF(p => ({ ...p, [k]: p[k] === v ? '' : v })); };
+  const toggleSort = (k: SortKey) => { setPage(0); setSort(s => s.key === k ? { key: k, dir: s.dir === 1 ? -1 : 1 } : { key: k, dir: -1 }); };
+  const anyFilter = q.trim() !== '' || Object.values(f).some(Boolean);
+
+  const Chips = ({ label, k, list }: { label: string; k: string; list: string[] }) => (
+    list.length === 0 ? null : (
+      <div className="dt-frow">
+        <span className="dt-flabel">{label}</span>
+        <div className="dt-fchips">
+          {list.map(o => (
+            <button key={o} aria-pressed={f[k] === o} className={`dt-chip ${f[k] === o ? 'on' : ''}`} onClick={() => setFilter(k, o)}>{o}</button>
+          ))}
+        </div>
+      </div>
+    )
+  );
+
+
+  return (
+    <div className="datatable">
+      <div className="dt-head">
+        <p className="dt-sub">
+          {accountName || 'This account'}{attempt ? ' · the run selected on the Dashboard' : ' · all runs'}. Click any row to review and tag that trade.
+        </p>
+        <button className="dt-export" onClick={downloadCsv} disabled={loading || !result || !totals.n}>
+          <Download className="ic-sm" /> Export journal CSV ({totals.n.toLocaleString()})
+        </button>
+      </div>
+
+      <div className="dt-filters">
+        <input aria-label="Search trades" className="dt-search" value={q} onChange={e => { setPage(0); setQ(e.target.value); }}
+          placeholder="Search pair, setup, notes, tags…" />
+        <Chips label="Session" k="session" list={values(opts, 'session')} />
+        <Chips label="Entry type" k="test_type" list={values(opts, 'test_type')} />
+        <Chips label="Timeframe" k="timeframe" list={values(opts, 'timeframe')} />
+        <Chips label="Setup" k="setup_tag" list={setups} />
+        <Chips label="Grade" k="grade" list={['A', 'B', 'C']} />
+        <Chips label="Result" k="result" list={['win', 'loss']} />
+        {anyFilter && (
+          <button className="dt-clear" onClick={() => { setPage(0); setQ(''); setF({ session: '', test_type: '', timeframe: '', setup_tag: '', grade: '', result: '' }); }}>
+            Clear all filters
+          </button>
+        )}
+      </div>
+
+      {result && <div className="dt-summary">
+        <span><b>{totals.n.toLocaleString()}</b> trades</span>
+        <span title="Stored journal amounts; basis can vary.">Recorded P&amp;L <b className={totals.recordedTotal==null ? '' : totals.recordedTotal>=0 ? 'pos' : 'neg'}>{money(totals.recordedTotal, 2)}</b>{totals.missing>0 && <small> · {totals.missing} unknown{totals.pnl!==null && <> · Known subtotal {money(totals.pnl,2)}</>}</small>}</span>
+        <span>Win rate <b>{totals.winRate===null ? '—' : totals.winRate.toFixed(0)+'%'}</b></span>
+      </div>}
+      {exportError && <p role="alert">Could not export the trade log. <button onClick={downloadCsv}>Retry export</button></p>}
+      {error && <p role="alert">{error} <button onClick={() => setReload(n => n + 1)}>Retry</button></p>}
+      {loading && !result ? (
+        <p className="dt-empty" role="status">Loading…</p>
+      ) : !result ? null : totals.n === 0 ? (
+        result?.sourceCount === 0
+          ? <EmptyState icon={Table2} title="No trades in this account yet">Use <b>Import</b> in the top bar to load a broker CSV, or <b>Add trade</b> to log one by hand.</EmptyState>
+          : <p className="dt-empty">No trades match these filters. Clear a filter or the search box.</p>
+      ) : (
+        <div className="dt-wrap" aria-busy={loading}>
+          <table className="dt-table">
+            <thead>
+              <tr>
+                {COLS.map(c => (
+                  <th key={c.key as string} className={`${c.right ? 'r' : ''} ${c.sortable ? 'sortable' : ''}`}
+                    aria-sort={c.sortable && sort.key === c.key ? (sort.dir === 1 ? 'ascending' : 'descending') : undefined}>
+                    {c.sortable ? <button className="dt-sort-button" onClick={() => toggleSort(c.key as SortKey)}>
+                      {c.label}{sort.key === c.key && (sort.dir === 1 ? <ArrowUp aria-hidden="true" className="ic-sm dt-sort" /> : <ArrowDown aria-hidden="true" className="ic-sm dt-sort" />)}
+                    </button> : c.label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {renderedRows}
             </tbody>
           </table>
           {pages > 1 && (
             <div className="dt-pager">
-              <button onClick={() => setPage(0)} disabled={page === 0}>First</button>
-              <button onClick={() => setPage(p => Math.max(0, p - 1))} disabled={page === 0}>Prev</button>
-              <span>Rows {(page * PAGE + 1).toLocaleString()}–{Math.min(filtered.length, (page + 1) * PAGE).toLocaleString()} of {filtered.length.toLocaleString()}</span>
-              <button onClick={() => setPage(p => Math.min(pages - 1, p + 1))} disabled={page >= pages - 1}>Next</button>
-              <button onClick={() => setPage(pages - 1)} disabled={page >= pages - 1}>Last</button>
+              <button onClick={() => setPage(0)} disabled={current === 0}>First</button>
+              <button onClick={() => setPage(Math.max(0, current - 1))} disabled={current === 0}>Prev</button>
+              <span>Rows {(current * PAGE + 1).toLocaleString()}–{Math.min(totals.n, (current + 1) * PAGE).toLocaleString()} of {totals.n.toLocaleString()}</span>
+              <button onClick={() => setPage(Math.min(pages - 1, current + 1))} disabled={current >= pages - 1}>Next</button>
+              <button onClick={() => setPage(pages - 1)} disabled={current >= pages - 1}>Last</button>
             </div>
           )}
         </div>
       )}
       {open && (
-        <TradeDetail trade={open} onClose={() => setOpen(null)} onSaved={() => { setOpen(null); setReload(r => r + 1); }} />
+        <TradeDetail trade={open} onClose={() => setOpen(null)} onSaved={() => { setOpen(null); revision.current = undefined; setPage(0); setReload(r => r + 1); }} />
       )}
     </div>
   );

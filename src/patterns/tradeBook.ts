@@ -222,17 +222,8 @@ export function propGate(g: GateInput) {
 }
 
 // ------------------------------------------------------------------ storage
-export async function ensureTables() {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS ai_playbooks (
-      id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL, account_id INTEGER NOT NULL, attempt_id INTEGER,
-      source TEXT NOT NULL, rule_key TEXT NOT NULL, name TEXT NOT NULL, rule TEXT NOT NULL, status TEXT NOT NULL,
-      stats JSONB NOT NULL, gate JSONB NOT NULL, created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW(),
-      UNIQUE (user_id, rule_key));
-    CREATE TABLE IF NOT EXISTS ai_playbook_trades (
-      id SERIAL PRIMARY KEY, playbook_id INTEGER NOT NULL REFERENCES ai_playbooks(id) ON DELETE CASCADE,
-      trade_id INTEGER, seq INTEGER NOT NULL, date DATE NOT NULL, detail JSONB NOT NULL);
-    CREATE INDEX IF NOT EXISTS ai_playbook_trades_pb ON ai_playbook_trades (playbook_id, seq);`);
+export async function ensureTables(): Promise<void> {
+  // Installed by operator migration 013.
 }
 
 async function playbookAccount(userId: number): Promise<number> {

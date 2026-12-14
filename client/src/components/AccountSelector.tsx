@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { ChevronsUpDown, Check, Plus, MoreHorizontal, Pencil, Clock, Trash2, ChevronRight, ChevronDown } from 'lucide-react';
 import '../styles/AccountSelector.css';
 
@@ -50,6 +50,8 @@ export default function AccountSelector({
   const [open, setOpen] = useState(false);
   const [menu, setMenu] = useState<{ id: number; name: string; x: number; y: number } | null>(null);
   const [tzOpen, setTzOpen] = useState(false);
+  const switcher = useRef<HTMLButtonElement>(null);
+  const optionsTrigger = useRef<HTMLElement | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => { if (!menu) setTzOpen(false); }, [menu]);
   const menuTz = menu ? (accounts.find(a => a.id === menu.id)?.timezone ?? null) : null;
@@ -67,19 +69,24 @@ export default function AccountSelector({
   useEffect(() => {
     if (!open) return;
     const onDoc = (e: MouseEvent) => { if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+
     document.addEventListener('mousedown', onDoc);
-    document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey); };
+
+    return () => { document.removeEventListener('mousedown', onDoc); };
   }, [open]);
 
   const openMenuAt = (x: number, y: number, account: Account) => setMenu({ id: account.id, name: nameOf(account), x, y });
 
   return (
-    <div className="account-selector" ref={rootRef}>
+    <div className="account-selector" ref={rootRef} onKeyDown={e => {
+      if (e.key !== 'Escape' || (!open && !menu)) return;
+      e.preventDefault(); e.stopPropagation();
+      if (menu) { setMenu(null); optionsTrigger.current?.focus(); }
+      else { setOpen(false); switcher.current?.focus(); }
+    }}>
       <div className="acct-label">Account</div>
       <button className={`acct-current ${open ? 'open' : ''}`} onClick={() => setOpen(o => !o)}
-        aria-haspopup="listbox" aria-expanded={open} title="Switch trading account">
+        ref={switcher} aria-expanded={open} title="Switch trading account">
         <span className="acct-avatar">{(current ? nameOf(current) : '?').slice(0, 1).toUpperCase()}</span>
         <span className="acct-text">
           <span className="account-number">{current ? nameOf(current) : 'Choose an account'}</span>
@@ -89,13 +96,13 @@ export default function AccountSelector({
       </button>
 
       {open && (
-        <div className="acct-pop" role="listbox">
+        <div className="acct-pop" role="group" aria-label="Trading accounts">
           <div className="accounts-list">
             {accounts.map(account => (
               <div key={account.id} className={`account-item ${selectedAccount === account.id ? 'active' : ''}`}
                 onContextMenu={e => { e.preventDefault(); openMenuAt(e.clientX, e.clientY, account); }}>
-                <button className="account-pick" role="option" aria-selected={selectedAccount === account.id}
-                  onClick={() => { onSelectAccount(account.id); setOpen(false); }}>
+                <button className="account-pick" aria-pressed={selectedAccount === account.id}
+                  onClick={() => { onSelectAccount(account.id); setOpen(false); switcher.current?.focus(); }}>
                   <span className="acct-check">{selectedAccount === account.id && <Check />}</span>
                   <span className="acct-text">
                     <span className="account-number">{nameOf(account)}</span>
@@ -103,7 +110,7 @@ export default function AccountSelector({
                   </span>
                 </button>
                 <button className="acct-more" title="Rename, time zone, delete" aria-label={`Options for ${nameOf(account)}`}
-                  onClick={e => { e.stopPropagation(); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); openMenuAt(r.right + 4, r.top, account); }}>
+                  onClick={e => { e.stopPropagation(); optionsTrigger.current = e.currentTarget; const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); openMenuAt(r.right + 4, r.top, account); }}>
                   <MoreHorizontal />
                 </button>
               </div>

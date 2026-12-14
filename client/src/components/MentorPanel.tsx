@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Target, Flame } from 'lucide-react';
 import axios from 'axios';
 import type { KLineData } from 'klinecharts';

@@ -19,7 +19,7 @@ export default function AlertSettings({ token, accounts, defaultAccount }: { tok
     setMsg(null);
     try {
       const r = await axios.put('/api/alerts/settings', { ...s, ...extra, token: tok }, auth);
-      setS(r.data.settings); setTok('');
+      setS({...r.data.settings,unconfirmedDeliveries:s.unconfirmedDeliveries}); setTok('');
       setMsg({ ok: true, t: r.data.settings.enabled ? 'Saved. Alerts are on.' : 'Saved. Turn alerts on once the bot token and chat id are in.' });
     } catch (e: any) { setMsg({ ok: false, t: e?.response?.data?.error || 'Could not save.' }); }
   };
@@ -39,6 +39,7 @@ export default function AlertSettings({ token, accounts, defaultAccount }: { tok
   return (
     <div className="hb-card">
       <h3><BellRing size={16} /> Phone alerts (Telegram) <span className={s.enabled ? 'hb-up' : 'hb-dim'}>{s.enabled ? 'on' : 'off'}</span></h3>
+      {s.unconfirmedDeliveries>0 && <p role="status">{s.unconfirmedDeliveries} notification event(s) awaiting delivery confirmation. Pending or interrupted sends are held. Contact the owner for review before any retry.</p>}
       <div className="hb-dim">
         Use your own Telegram bot (the one your HQ already uses works): paste its token and your chat id, save, then press Test.
         New bot: message @BotFather, send /newbot, copy the token; then send your bot any message and get your chat id from @userinfobot.

@@ -6,7 +6,6 @@ import { FlaskConical } from 'lucide-react';
 import { TradeLite, propSim, PropRules } from '../utils/backtestStats';
 import { bootstrapMean, tradesNeeded } from '../utils/robustness';
 import { tStat, splitByDate } from '../../../shared/edgeCheck';
-import { money } from '../utils/format';
 import '../styles/EdgeOddsCard.css';
 
 interface Props { token: string; accountId: number; attempt: number | null; onNavigate?: (view: string) => void }

@@ -2,6 +2,8 @@
 // Rules: never edit or reorder an entry that has shipped; add a new one with the next id.
 // Each migration runs in its own transaction and is recorded in schema_migrations.
 import type { PoolClient } from 'pg';
+import { createHash } from 'node:crypto';
+import { catalogSQL } from './catalog';
 
 export interface Migration { id: string; sql: string }
 
@@ -271,6 +273,67 @@ export const MIGRATIONS: Migration[] = [
       ALTER TABLE alert_settings ADD COLUMN IF NOT EXISTS quiet_tz VARCHAR(40) NOT NULL DEFAULT 'BC';
     `,
   },
+  {
+    id: '013_runtime_tables',
+    sql: `
+-- 013_runtime_tables  (idempotent; additive; no drop/recreate)
+CREATE TABLE IF NOT EXISTS footprint_days (sym SMALLINT NOT NULL, day DATE NOT NULL, contract TEXT NOT NULL,
+  cost_usd NUMERIC(10,4) NOT NULL DEFAULT 0, trades INTEGER NOT NULL DEFAULT 0, data JSONB NOT NULL,
+  fake BOOLEAN NOT NULL DEFAULT FALSE, fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (sym, day));
+CREATE TABLE IF NOT EXISTS footprint_spend (id SERIAL PRIMARY KEY, day DATE NOT NULL, cost_usd NUMERIC(10,4) NOT NULL,
+  ok BOOLEAN NOT NULL DEFAULT FALSE, at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+CREATE TABLE IF NOT EXISTS edge_runs (id SERIAL PRIMARY KEY, run_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), result JSONB NOT NULL);
+CREATE TABLE IF NOT EXISTS ai_playbooks (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL, account_id INTEGER NOT NULL,
+  attempt_id INTEGER, source TEXT NOT NULL, rule_key TEXT NOT NULL, name TEXT NOT NULL, rule TEXT NOT NULL,
+  status TEXT NOT NULL, stats JSONB NOT NULL, gate JSONB NOT NULL, created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW(), UNIQUE (user_id, rule_key));
+CREATE TABLE IF NOT EXISTS ai_playbook_trades (id SERIAL PRIMARY KEY,
+  playbook_id INTEGER NOT NULL REFERENCES ai_playbooks(id) ON DELETE CASCADE, trade_id INTEGER, seq INTEGER NOT NULL,
+  date DATE NOT NULL, detail JSONB NOT NULL);
+CREATE INDEX IF NOT EXISTS ai_playbook_trades_pb ON ai_playbook_trades (playbook_id, seq);
+-- Shape assertion: existing tables must match exactly; otherwise STOP (no auto-alter)
+DO $$
+DECLARE bad text;
+BEGIN
+  SELECT string_agg(format('%s.%s', table_name, column_name), ',') INTO bad
+  FROM (VALUES
+    ('footprint_days','sym','smallint','NO'),('footprint_days','day','date','NO'),('footprint_days','contract','text','NO'),
+    ('footprint_days','cost_usd','numeric','NO'),('footprint_days','trades','integer','NO'),('footprint_days','data','jsonb','NO'),
+    ('footprint_days','fake','boolean','NO'),('footprint_days','fetched_at','timestamp with time zone','NO'),
+    ('footprint_spend','id','integer','NO'),('footprint_spend','day','date','NO'),('footprint_spend','cost_usd','numeric','NO'),
+    ('footprint_spend','ok','boolean','NO'),('footprint_spend','at','timestamp with time zone','NO'),
+    ('edge_runs','id','integer','NO'),('edge_runs','run_at','timestamp with time zone','NO'),('edge_runs','result','jsonb','NO'),
+    ('ai_playbooks','user_id','integer','NO'),('ai_playbooks','account_id','integer','NO'),('ai_playbooks','rule_key','text','NO'),
+    ('ai_playbooks','stats','jsonb','NO'),('ai_playbooks','gate','jsonb','NO'),
+    ('ai_playbook_trades','playbook_id','integer','NO'),('ai_playbook_trades','seq','integer','NO'),('ai_playbook_trades','detail','jsonb','NO')
+  ) AS e(table_name,column_name,data_type,is_nullable)
+  WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema='public'
+     AND c.table_name=e.table_name AND c.column_name=e.column_name AND c.data_type=e.data_type AND c.is_nullable=e.is_nullable);
+  IF bad IS NOT NULL THEN RAISE EXCEPTION '013 shape mismatch: %', bad; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.ai_playbooks'::regclass AND contype='u') THEN
+    RAISE EXCEPTION '013: ai_playbooks unique(user_id,rule_key) missing'; END IF;
+END $$;
+    `,
+  },
+  {
+    id: '014_trade_valuation_evidence',
+    sql: 'ALTER TABLE trades ADD COLUMN financial_evidence JSONB;',
+  },
+  {
+    id: '020_alert_delivery',
+    sql: `-- Disposable qualification only. Drain dispatchers before changing application versions.
+-- An old reservation is evidence of a possible send. It is never implicitly retryable.
+ALTER TABLE alert_log
+  ADD COLUMN delivery_outcome text NOT NULL DEFAULT 'held',
+  ADD COLUMN attempt_count smallint NOT NULL DEFAULT 0,
+  ADD COLUMN retry_after timestamptz,
+  ADD CONSTRAINT alert_delivery_state CHECK (
+    delivery_outcome IN ('held','accepted','retryable','rejected','partial','suppressed')
+    AND attempt_count BETWEEN 0 AND 3
+    AND ((delivery_outcome = 'retryable') = (retry_after IS NOT NULL))
+    AND (delivery_outcome <> 'retryable' OR attempt_count BETWEEN 1 AND 2)
+  );`,
+  },
 ];
 
 export async function runMigrations(client: PoolClient, list: Migration[] = MIGRATIONS): Promise<string[]> {
@@ -282,6 +345,15 @@ export async function runMigrations(client: PoolClient, list: Migration[] = MIGR
     try {
       await client.query('BEGIN');
       await client.query(m.sql);
+      if (m.id === '013_runtime_tables') {
+        // Reference generated from the original request-time DDL on clean PostgreSQL 18.
+        const relations = ["ai_playbook_trades", "ai_playbook_trades_id_seq", "ai_playbooks", "ai_playbooks_id_seq", "edge_runs", "edge_runs_id_seq", "footprint_days", "footprint_spend", "footprint_spend_id_seq"];
+        const structure = await client.query(
+          `SELECT kind, rel, item, definition FROM (${catalogSQL}) s WHERE rel = ANY($1::text[])
+           ORDER BY kind COLLATE "C", rel COLLATE "C", item COLLATE "C"`, [relations]);
+        const signature = createHash('sha256').update(JSON.stringify(structure.rows)).digest('hex');
+        if (signature !== '327e6f1ef7b56dc24718ae3dd23b78253ff790dfb72e9350dd712dba1fca3815') throw new Error('013 runtime table definition mismatch');
+      }
       await client.query('INSERT INTO schema_migrations (id) VALUES ($1)', [m.id]);
       await client.query('COMMIT');
       applied.push(m.id);

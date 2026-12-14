@@ -27,11 +27,11 @@ export class IBKRAdapter implements BrokerAdapter {
     try {
       await axios.get(`${IBKR_API_BASE}/iserver/auth/status`, {
         headers: this.getHeaders(),
-        httpsAgent: { rejectUnauthorized: false }, // Local self-signed cert
+
       });
       console.log('IBKR adapter authenticated');
     } catch (error) {
-      console.error('IBKR authentication failed:', error);
+      console.error('IBKR authentication failed');
       throw error;
     }
   }
@@ -43,7 +43,7 @@ export class IBKRAdapter implements BrokerAdapter {
         `${IBKR_API_BASE}/iserver/account/${this.account_number}/trades`,
         {
           headers: this.getHeaders(),
-          httpsAgent: { rejectUnauthorized: false },
+
           params: {
             from: from_date.toISOString().split('T')[0],
             to: to_date.toISOString().split('T')[0],
@@ -75,7 +75,7 @@ export class IBKRAdapter implements BrokerAdapter {
 
       return trades;
     } catch (error) {
-      console.error('Error fetching IBKR trades:', error);
+      console.error('IBKR request failed');
       throw error;
     }
   }

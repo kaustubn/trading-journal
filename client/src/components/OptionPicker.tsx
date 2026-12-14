@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Pencil, X } from 'lucide-react';
 import { useOptions, addOption, removeOption } from '../utils/options';
 import './OptionPicker.css';

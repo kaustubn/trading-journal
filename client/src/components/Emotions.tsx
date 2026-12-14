@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { money } from '../utils/format';
 import { HeartPulse, TrendingUp, TrendingDown } from 'lucide-react';

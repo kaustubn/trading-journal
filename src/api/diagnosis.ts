@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import pool from '../db';
+import { toId } from '../security/ownership';
 
 const router = Router();
 
@@ -18,15 +19,48 @@ function symbolRoot(sym: string): string {
   return s.replace(/-(EQ|BE|BZ|GS)$/i, '').toUpperCase();
 }
 
-async function computeStats(account_id: number): Promise<Stats | null> {
-  const tr = await pool.query(
-    `SELECT pnl, symbol, setup_tag, grade,
-            EXTRACT(EPOCH FROM (exit_time - entry_time))/60 AS hold_min,
-            to_char(DATE(entry_time),'YYYY-MM-DD') AS d
-     FROM trades WHERE account_id = $1 AND pnl IS NOT NULL`,
-    [account_id]
-  );
-  const rows = tr.rows;
+interface TradeRow {
+  account_id: number;
+  pnl: number | string;
+  symbol: string;
+  setup_tag: string | null;
+  grade: string | null;
+  hold_min: number | string | null;
+  d: string;
+}
+
+async function readComparison(userId: number, ids: number[]): Promise<TradeRow[] | null> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    // Pin the owner of each distinct account until the shared trade snapshot is read.
+    const owned = await client.query(
+      `SELECT id FROM accounts WHERE id = ANY($1::int[]) AND user_id = $2 ORDER BY id FOR SHARE`,
+      [ids, userId]
+    );
+    if (owned.rows.length !== ids.length) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const trades = await client.query<TradeRow>(
+      `SELECT t.account_id, t.pnl, t.symbol, t.setup_tag, t.grade,
+              EXTRACT(EPOCH FROM (t.exit_time - t.entry_time))/60 AS hold_min,
+              to_char(DATE(t.entry_time),'YYYY-MM-DD') AS d
+       FROM trades t JOIN accounts a ON a.id = t.account_id
+       WHERE t.account_id = ANY($1::int[]) AND a.user_id = $2 AND t.pnl IS NOT NULL`,
+      [ids, userId]
+    );
+    await client.query('COMMIT');
+    return trades.rows;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+function computeStats(rows: TradeRow[]): Stats | null {
   if (rows.length === 0) return null;
 
   let wins = 0, losses = 0, gp = 0, gl = 0, net = 0, holdSum = 0, holdN = 0;
@@ -70,16 +104,18 @@ async function computeStats(account_id: number): Promise<Stats | null> {
 // GET /api/diagnosis?a=<paperId>&b=<realId>   (a = reference/good, b = subject to diagnose)
 router.get('/diagnosis', async (req: Request, res: Response) => {
   try {
-    const user_id = req.userId;
-    const aId = parseInt(String(req.query.a));
-    const bId = parseInt(String(req.query.b));
-    if (!aId || !bId) return res.status(400).json({ error: 'a and b account ids required' });
+    if (!req.userId) return res.status(401).json({ error: 'Authentication required' });
+    const aId = toId(req.query.a);
+    const bId = toId(req.query.b);
+    if (aId === null || bId === null || aId > 2147483647 || bId > 2147483647) {
+      return res.status(400).json({ error: 'a and b account ids required' });
+    }
+    const ids = aId === bId ? [aId] : [aId, bId];
+    const trades = await readComparison(req.userId, ids);
+    if (trades === null) return res.status(403).json({ error: 'Account not found' });
 
-    const own = await pool.query('SELECT id FROM accounts WHERE id = ANY($1::int[]) AND user_id = $2', [[aId, bId], user_id]);
-    if (own.rows.length < 2 && aId !== bId) return res.status(403).json({ error: 'Account not found' });
-
-    const A = await computeStats(aId);
-    const B = await computeStats(bId);
+    const A = computeStats(trades.filter(t => t.account_id === aId));
+    const B = aId === bId ? A : computeStats(trades.filter(t => t.account_id === bId));
     if (!A || !B) return res.json({ data: { ready: false } });
 
     const findings: { severity: 'high' | 'med' | 'low'; title: string; detail: string }[] = [];

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { BarChart3, Lightbulb, AlertTriangle, Target, Pin } from 'lucide-react';
 import axios from 'axios';
 import '../styles/Insights.css';

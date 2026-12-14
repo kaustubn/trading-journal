@@ -1,4 +1,5 @@
 import pool from '../db';
+import { executionReport, executionStatistics } from './executionReports';
 
 export interface StrategyRule {
   id?: string;
@@ -20,6 +21,10 @@ export interface Strategy {
   createdAt?: string;
 }
 
+export function decodeRules(value: StrategyRule[] | string): StrategyRule[] {
+  return typeof value === 'string' ? JSON.parse(value) : value;
+}
+
 export class StrategyService {
   async createStrategy(userId: number, strategy: Strategy) {
     const client = await pool.connect();
@@ -28,7 +33,8 @@ export class StrategyService {
 
       const result = await client.query(
         `INSERT INTO strategies (user_id, account_id, name, description, rules, enabled)
-         VALUES ($1, $2, $3, $4, $5, $6)
+         SELECT $1, a.id, $3, $4, $5, $6 FROM accounts a
+         WHERE a.id = $2 AND a.user_id = $1 FOR SHARE OF a
          RETURNING *`,
         [
           userId,
@@ -41,7 +47,7 @@ export class StrategyService {
       );
 
       await client.query('COMMIT');
-      return result.rows[0];
+      return result.rows[0] ?? null;
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;
@@ -51,50 +57,21 @@ export class StrategyService {
   }
 
   async updateStrategy(userId: number, strategyId: number, strategy: Strategy) {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      // Verify user owns strategy
-      const check = await client.query(
-        'SELECT id FROM strategies WHERE id = $1 AND user_id = $2',
-        [strategyId, userId]
-      );
-
-      if (check.rows.length === 0) {
-        throw new Error('Strategy not found');
-      }
-
-      const result = await client.query(
-        `UPDATE strategies
-         SET name = $1, description = $2, rules = $3, enabled = $4, updated_at = NOW()
-         WHERE id = $5 AND user_id = $6
-         RETURNING *`,
-        [
-          strategy.name,
-          strategy.description,
-          JSON.stringify(strategy.rules),
-          strategy.enabled,
-          strategyId,
-          userId
-        ]
-      );
-
-      await client.query('COMMIT');
-      return result.rows[0];
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
+    const result = await pool.query(
+      `UPDATE strategies s SET name = $1, description = $2, rules = $3, enabled = $4, updated_at = NOW()
+       FROM accounts a WHERE s.id = $5 AND s.user_id = $6
+         AND a.id = s.account_id AND a.user_id = s.user_id
+       RETURNING s.*`,
+      [strategy.name, strategy.description, JSON.stringify(strategy.rules), strategy.enabled, strategyId, userId]
+    );
+    return result.rows[0] ?? null;
   }
 
   async deleteStrategy(userId: number, strategyId: number) {
     const result = await pool.query(
-      `DELETE FROM strategies
-       WHERE id = $1 AND user_id = $2
-       RETURNING id`,
+      `DELETE FROM strategies s USING accounts a
+       WHERE s.id = $1 AND s.user_id = $2 AND a.id = s.account_id AND a.user_id = s.user_id
+       RETURNING s.id`,
       [strategyId, userId]
     );
 
@@ -103,38 +80,16 @@ export class StrategyService {
 
   async getStrategies(userId: number) {
     const result = await pool.query(
-      `SELECT * FROM strategies
-       WHERE user_id = $1
-       ORDER BY created_at DESC`,
+      `SELECT s.* FROM strategies s JOIN accounts a ON a.id = s.account_id AND a.user_id = s.user_id
+       WHERE s.user_id = $1
+       ORDER BY s.created_at DESC`,
       [userId]
     );
 
     return result.rows.map(row => ({
       ...row,
-      rules: JSON.parse(row.rules)
+      rules: decodeRules(row.rules)
     }));
-  }
-
-  async applyStrategyToTrades(strategyId: number, trades: any[]) {
-    const strategy = await pool.query(
-      'SELECT rules FROM strategies WHERE id = $1',
-      [strategyId]
-    );
-
-    if (strategy.rows.length === 0) {
-      throw new Error('Strategy not found');
-    }
-
-    const rules = JSON.parse(strategy.rows[0].rules);
-    const matchedTrades = [];
-
-    for (const trade of trades) {
-      if (this.evaluateRules(trade, rules)) {
-        matchedTrades.push(trade);
-      }
-    }
-
-    return matchedTrades;
   }
 
   private evaluateRules(trade: any, rules: StrategyRule[]): boolean {
@@ -165,41 +120,96 @@ export class StrategyService {
     }
   }
 
-  async backtestStrategy(strategyId: number, accountId: number, fromDate: string, toDate: string) {
-    // Fetch trades for period
-    const trades = await pool.query(
-      `SELECT * FROM trades
-       WHERE account_id = $1
-       AND DATE(entry_time) BETWEEN $2 AND $3
-       ORDER BY entry_time ASC`,
-      [accountId, fromDate, toDate]
+  async backtestStrategy(userId: number, strategyId: number, accountId: number, fromDate: string, toDate: string) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      // The selected evaluation account can differ from the strategy's home account.
+      // Pin both owners and the rules until the snapshot has been persisted.
+      const authorization = await client.query(
+        `SELECT s.rules FROM strategies s
+         JOIN accounts home ON home.id = s.account_id AND home.user_id = s.user_id
+         JOIN accounts target ON target.id = $3 AND target.user_id = s.user_id
+         WHERE s.id = $1 AND s.user_id = $2
+         FOR SHARE OF s, home, target`,
+        [strategyId, userId, accountId]
+      );
+      if (!authorization.rowCount) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      const rules = decodeRules(authorization.rows[0].rules);
+      const report = await executionReport(userId, accountId, null, client);
+      const dated = report.dated.filter(row => row.trade_date >= fromDate && row.trade_date <= toDate);
+      // Undated executions may belong to the window. Apply the same strategy filter,
+      // then withhold totals when any matching trade cannot be assigned.
+      const ids = [...new Set([...dated, ...report.unallocated].map(row => row.id))];
+      const trades = await client.query(
+        `SELECT t.* FROM trades t JOIN accounts a ON a.id = t.account_id
+         WHERE a.id = $1 AND a.user_id = $2 AND t.id = ANY($3::int[])
+         ORDER BY t.entry_time, t.id`, [accountId, userId, ids]
+      );
+      const matchedTrades = trades.rows.filter(trade => this.evaluateRules(trade, rules));
+      const matched = new Set(matchedTrades.map(row => row.id));
+      const stats = executionStatistics(dated.filter(row => matched.has(row.id)),
+        new Set(report.unallocated.filter(row => matched.has(row.id)).map(row => row.id)).size);
+      const result = {
+        account_id: accountId,
+        strategy_id: strategyId,
+        from_date: fromDate,
+        to_date: toDate,
+        basis: 'filtered-realized-close',
+        currency: stats.currency,
+        complete: stats.complete,
+        unallocated: stats.unallocated,
+        total_trades: matchedTrades.length,
+        wins: stats.wins,
+        losses: stats.losses,
+        win_rate: stats.win_rate === null ? null : Number.parseFloat(stats.win_rate),
+        total_pnl: stats.total_pnl === null ? null : Number(stats.total_pnl),
+        matched_trades: matchedTrades
+      };
+      await client.query(
+        `INSERT INTO strategy_backtests (strategy_id, from_date, to_date, result)
+         VALUES ($1, $2, $3, $4)`,
+        [strategyId, fromDate, toDate, JSON.stringify(result)]
+      );
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async getBacktests(userId: number, strategyId: number) {
+    // Old snapshots have no evaluation account field. Release only snapshots whose
+    // embedded account IDs can still be attributed to this owner. Never rewrite history.
+    const history = await pool.query(
+      `SELECT b.* FROM strategy_backtests b
+       JOIN strategies s ON s.id = b.strategy_id
+       JOIN accounts home ON home.id = s.account_id AND home.user_id = s.user_id
+       WHERE s.id = $1 AND s.user_id = $2
+         AND jsonb_typeof(b.result->'matched_trades') = 'array'
+         AND (CASE WHEN b.result ? 'account_id' THEN EXISTS (
+                SELECT 1 FROM accounts a WHERE a.user_id = $2 AND to_jsonb(a.id) = b.result->'account_id'
+              ) ELSE (b.result->'matched_trades') <> '[]'::jsonb END)
+         AND NOT EXISTS (
+           SELECT 1 FROM jsonb_array_elements(
+             CASE WHEN jsonb_typeof(b.result->'matched_trades') = 'array'
+                  THEN b.result->'matched_trades' ELSE '[]'::jsonb END
+           ) AS item(trade)
+           WHERE item.trade->'account_id' IS DISTINCT FROM
+                 COALESCE(b.result->'account_id', b.result->'matched_trades'->0->'account_id')
+              OR NOT EXISTS (
+             SELECT 1 FROM accounts a WHERE a.user_id = $2 AND to_jsonb(a.id) = item.trade->'account_id'
+           )
+         )
+       ORDER BY b.created_at DESC, b.id DESC LIMIT 10`,
+      [strategyId, userId]
     );
-
-    // Get strategy
-    const strategy = await pool.query(
-      'SELECT rules FROM strategies WHERE id = $1',
-      [strategyId]
-    );
-
-    const rules = JSON.parse(strategy.rows[0].rules);
-    const matchedTrades = await this.applyStrategyToTrades(strategyId, trades.rows);
-
-    // Calculate stats
-    const totalTrades = matchedTrades.length;
-    const wins = matchedTrades.filter((t: any) => parseFloat(t.pnl) > 0).length;
-    const losses = matchedTrades.filter((t: any) => parseFloat(t.pnl) < 0).length;
-    const totalPnL = matchedTrades.reduce((sum: number, t: any) => sum + parseFloat(t.pnl), 0);
-
-    return {
-      strategy_id: strategyId,
-      from_date: fromDate,
-      to_date: toDate,
-      total_trades: totalTrades,
-      wins,
-      losses,
-      win_rate: totalTrades > 0 ? (wins / totalTrades) * 100 : 0,
-      total_pnl: totalPnL,
-      matched_trades: matchedTrades
-    };
+    return history.rows;
   }
 }
