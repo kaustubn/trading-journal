@@ -14,6 +14,7 @@
 import pool from '../db';
 import { dbGet } from './ingest';
 
+const MISSING_CONTRACT = 'Footprint unavailable. No matching contract for this New York session. Candles use separate data.';
 const DATASET = 'GLBX.MDP3';
 const TICK = 0.25;
 const MONTH_LETTER = ['', 'F', 'G', 'H', 'J', 'K', 'M', 'N', 'Q', 'U', 'V', 'X', 'Z'];
@@ -98,7 +99,7 @@ export async function status(day: string, withCost: boolean): Promise<FpStatus> 
   const base: FpStatus = { day, configured: footprintConfigured(), cached, contract, start, end, maxUsd: MAX_USD(), spent24h: await spent24h(), dayUsd: DAY_USD(),
     spentTotal: await spentTotal(), totalUsd: TOTAL_USD(), fake: fake() };
   if (cached || !withCost || !base.configured) return base;
-  if (!contract) return { ...base, message: 'The chart has no bars for that session.' };
+  if (!contract) return { ...base, message: MISSING_CONTRACT };
   if (fake()) return { ...base, cost: 0 };
   try {
     const r = await dbGet('metadata.get_cost', requestParams(contract, start, end));
@@ -199,7 +200,7 @@ async function loadOne(day: string, confirmUsd: number, replay: boolean): Promis
   if (st.cached) return (await getCached(day))!;
   if (!replay) throw Object.assign(new Error('Footprint data is only bought from Replay (backtesting). Start a replay on that day.'), { status: 403 });
   if (!st.configured) throw Object.assign(new Error('DATABENTO_API_KEY is not set on the server.'), { status: 409 });
-  if (!st.contract) throw Object.assign(new Error(st.message || 'No chart bars for that session.'), { status: 404 });
+  if (!st.contract) throw Object.assign(new Error(st.message || MISSING_CONTRACT), { status: 404 });
   if (st.cost == null) throw Object.assign(new Error(st.message || 'Could not get the price from Databento.'), { status: 502 });
   if (st.cost > st.maxUsd) throw Object.assign(new Error(`This session costs $${st.cost.toFixed(2)}, above the $${st.maxUsd.toFixed(2)} limit per day (FOOTPRINT_MAX_USD).`), { status: 402 });
   if (st.spent24h + st.cost > st.dayUsd) throw Object.assign(new Error(`Daily footprint budget reached: $${st.spent24h.toFixed(2)} spent in the last 24 hours (limit $${st.dayUsd.toFixed(2)}, FOOTPRINT_DAY_USD).`), { status: 402 });

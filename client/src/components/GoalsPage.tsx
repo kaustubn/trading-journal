@@ -9,7 +9,7 @@ import { money, curSymbol } from '../utils/format';
 import { EmptyState } from './ui';
 import '../styles/Goals.css';
 
-interface Acct { currency: string; costPerTrade: number; type?: string; dailyLossLimit: number | null; maxDrawdown: number | null; startingBalance: number | null; profitTarget: number | null }
+interface Acct { currency: string | null; costPerTrade: number; type?: string; dailyLossLimit: number | null; maxDrawdown: number | null; startingBalance: number | null; profitTarget: number | null }
 interface SavedGoal { id: number; title: string | null; amount: number; start_date: string; end_date: string; plan: any; pnl: number; trades: number }
 interface PlanEdit { targetPts: string; stopPts: string; tradesPerDay: string; lots: string }
 
@@ -21,6 +21,7 @@ const pts = (x: number | null | undefined) => (x == null ? '—' : `${+x.toFixed
 const VERDICT: Record<PlanResult['verdict'], string> = {
   realistic: 'Realistic', stretch: 'Stretch', unrealistic: 'Unlikely', dangerous: 'Too risky', 'no-edge': 'Need data', invalid: '—',
 };
+const goalCurrency = (c?: string | null) => c && ['USD', 'CAD', 'INR'].includes(c) ? c : '';
 const QUICK = [['1 week', 7], ['2 weeks', 14], ['1 month', 30], ['3 months', 91]] as const;
 
 export default function GoalsPage({ token, account_id }: { token: string; account_id: number | null }) {
@@ -39,7 +40,7 @@ export default function GoalsPage({ token, account_id }: { token: string; accoun
   const [chosen, setChosen] = useState('');
   const [saving, setSaving] = useState(false);
   const [fx, setFx] = useState<{ cad: Record<string, number>; live: boolean } | null>(null);
-  const [cur, setCur] = useState('CAD');           // currency the goal is typed in (Kay withdraws in CAD)
+  const [withdrawCurrency, setCur] = useState<string | null>(null);
   const [keep, setKeep] = useState('100');         // % of profit you keep (prop firm profit split)
   const [day, setDay] = useState({ green: '', pf: '' });
   const [mode, setMode] = useState<'flat' | 'compound'>('flat');
@@ -67,7 +68,8 @@ export default function GoalsPage({ token, account_id }: { token: string; accoun
   const base = b ?? emptyBaseline([]);
   const fallbackStop = symbol && /^M?ES$/.test(symbol) ? 5 : symbol && /^M?NQ$/.test(symbol) ? 15 : 10;
   const days = tradingDays(today(), end);
-  const acctCur = acct?.currency || 'INR';
+  const acctCur = goalCurrency(acct?.currency);
+  const cur = withdrawCurrency ?? acctCur;
   const entered = numOr(amount, 0) ?? 0;
   // prop accounts pay out a share of the profit; your own accounts (e.g. the INR one) keep all of it
   const isProp = acct?.type === 'simulation' || acct?.profitTarget != null;
@@ -78,7 +80,9 @@ export default function GoalsPage({ token, account_id }: { token: string; accoun
     const v = fx ? convert(gross, cur, acctCur, fx.cad) : NaN;
     return Number.isFinite(v) ? v : 0;
   })();
-  const inCur = (v: number, c: string) => money(v, 0, curSymbol(c));
+  const inCur = (v: number, c: string) => goalCurrency(c) ? money(v, 0, curSymbol(c)) : 'unavailable';
+  // Saved amounts are in the original account currency, independent of the new draft.
+  const savedAmount = (g: SavedGoal) => inCur(g.amount, g.plan?.withdraw?.accountCurrency ?? acctCur);
   /** An account-currency amount shown in the currency picked for the goal, so the whole page uses one currency. */
   const disp = (v: number) => {
     if (cur === acctCur || !fx) return inCur(v, acctCur);
@@ -125,33 +129,38 @@ export default function GoalsPage({ token, account_id }: { token: string; accoun
     setSaving(false);
   };
   const del = async (g: SavedGoal) => {
-    if (!window.confirm(`Delete the goal "${g.title || disp(g.amount)}"?`)) return;
+    if (!window.confirm(`Delete the goal "${g.title || savedAmount(g)}"?`)) return;
     await axios.delete(`/api/goals/${g.id}`, auth).catch(() => alert('Could not delete the goal.'));
     setReload(x => x + 1);
   };
 
   if (!account_id) return <EmptyState icon={Flag} title="Pick an account">Goals use the trades of the account selected on the left.</EmptyState>;
 
+  if (!acct) return <p role="status">{err || 'Loading account currency…'}</p>;
+  if (!acctCur) return <p role="status">Account currency unavailable. Check this account’s settings before planning a goal.</p>;
   return (
     <div className="gl">
       {goals.length > 0 && (
         <section className="gl-card">
           <h3>Your goals</h3>
           {goals.map(g => {
+            if (g.plan?.withdraw?.accountCurrency != null && g.plan.withdraw.accountCurrency !== acctCur) {
+              return <div className="gl-goal" key={g.id}>{g.title || 'Saved goal'} · {savedAmount(g)} · Progress unavailable. The saved currency differs from this account.</div>;
+            }
             const left = tradingDays(today() > g.start_date ? today() : g.start_date, g.end_date);
             const pr = progress(g.amount, g.pnl, left, tradingDays(g.start_date, g.end_date));
             return (
               <div className="gl-goal" key={g.id}>
                 <div className="gl-between">
-                  <strong>{g.title || (g.plan?.withdraw ? `Withdraw ${inCur(g.plan.withdraw.amount, g.plan.withdraw.currency)}` : `Make ${disp(g.amount)}`)}</strong>
+                  <strong>{g.title || (g.plan?.withdraw ? `Withdraw ${inCur(g.plan.withdraw.amount, g.plan.withdraw.currency)}` : `Make ${savedAmount(g)}`)}</strong>
                   <span className={`gl-pill ${pr.status}`}>{{ done: 'Reached', missed: 'Missed', ahead: 'On pace', behind: 'Behind pace' }[pr.status]}</span>
                 </div>
                 <div className="gl-bar"><div style={{ width: `${Math.max(0, Math.min(100, pr.pct * 100))}%` }} /></div>
                 <div className="gl-dim">
-                  {disp(g.pnl)} of {disp(g.amount)} ({Math.round(pr.pct * 100)}%) · {g.trades} trades · {g.start_date} → {g.end_date} · {left} trading days left
-                  {pr.needPerDay != null && pr.status !== 'done' && <> · need {disp(pr.needPerDay)}/day</>}
+                  {inCur(g.pnl, acctCur)} of {savedAmount(g)} ({Math.round(pr.pct * 100)}%) · {g.trades} trades · {g.start_date} → {g.end_date} · {left} trading days left
+                  {pr.needPerDay != null && pr.status !== 'done' && <> · need {inCur(pr.needPerDay, acctCur)}/day</>}
                 </div>
-                {g.plan?.withdraw && g.plan.withdraw.currency !== acctCur && <div className="gl-dim">Withdrawal {inCur(g.plan.withdraw.amount, g.plan.withdraw.currency)}{g.plan.withdraw.keepPct < 100 ? ` (you keep ${g.plan.withdraw.keepPct}%)` : ''} = {money(g.amount, 0)} profit in this account at the rate on the day you set it.</div>}
+                {g.plan?.withdraw && g.plan.withdraw.currency !== acctCur && <div className="gl-dim">Withdrawal {inCur(g.plan.withdraw.amount, g.plan.withdraw.currency)}{g.plan.withdraw.keepPct < 100 ? ` (you keep ${g.plan.withdraw.keepPct}%)` : ''} = {savedAmount(g)} profit in this account at the rate on the day you set it.</div>}
                 {g.plan?.name && <div className="gl-dim">Plan: {g.plan.name} — {g.plan.lots} {g.plan.sizeName}{g.plan.lots === 1 ? '' : 's'}, target {pts(g.plan.targetPts)}, stop {pts(g.plan.stopPts)}, {g.plan.tradesPerDay} trade{g.plan.tradesPerDay === 1 ? '' : 's'}/day</div>}
                 <button className="gl-icon" onClick={() => del(g)} aria-label="Delete goal" title="Delete"><Trash2 size={14} /></button>
               </div>
@@ -174,12 +183,12 @@ export default function GoalsPage({ token, account_id }: { token: string; accoun
         </div>
         <div className="gl-row">
           {QUICK.map(([l, n]) => <button key={l} className={`gl-chip${end === plusDays(n) ? ' on' : ''}`} onClick={() => setEnd(plusDays(n))}>{l}</button>)}
-          {acct?.profitTarget ? <button className="gl-chip" onClick={() => setAmount(String(acct.profitTarget))}>Use prop target ({disp(acct.profitTarget)})</button> : null}
+          {acct?.profitTarget ? <button className="gl-chip" onClick={() => { setCur(acctCur); setAmount(String(acct.profitTarget)); }}>Use prop target ({inCur(acct.profitTarget, acctCur)})</button> : null}
           <span className="gl-dim">{days} trading days{goal > 0 && days > 0 ? ` · ${disp(goal / days)} a day` : ''}</span>
         </div>
         {entered > 0 && (cur !== acctCur || keepPct < 100) && (
           <p className="gl-dim gl-conv">
-            {inCur(entered, cur)} to withdraw{keepPct < 100 ? ` at a ${keepPct}% split` : ''} = <b>{goal > 0 ? money(goal, 0) : '—'}</b> profit needed in this {acctCur} account
+            {inCur(entered, cur)} to withdraw{keepPct < 100 ? ` at a ${keepPct}% split` : ''} = <b>{goal > 0 ? inCur(goal, acctCur) : '—'}</b> profit needed in this {acctCur} account
             {cur !== acctCur && fx ? <> · 1 {cur} = {curSymbol(acctCur)}{(convert(1, cur, acctCur, fx.cad)).toFixed(acctCur === 'INR' ? 2 : 4)}{fx.live ? ' (today)' : ' (approximate: live rate unavailable)'}</> : null}
           </p>
         )}

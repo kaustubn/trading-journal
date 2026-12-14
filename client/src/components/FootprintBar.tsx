@@ -55,13 +55,14 @@ export default function FootprintBar({ auth, day, onDay, onLoaded, replay }: {
 
   let body: React.ReactNode;
   if (weekend) body = <span className="mc-dim">Weekend: no New York session.</span>;
-  else if (msg) body = <span className="mc-bad">{msg}</span>;
+  else if (msg) body = <span className="mc-bad" role="status">{msg.startsWith('Footprint') ? msg : 'Footprint unavailable. ' + msg}</span>;
   else if (!st) body = <span className="mc-dim">Checking…</span>;
   else if (st.cached) body = <span className="mc-up">✓ Loaded{st.fake ? ' (TEST DATA)' : ''}<span className="mc-dim"> · medium zoom: delta per price · zoom in more: sell × buy · only 9:30–16:00 ET candles</span></span>;
-  else if (!st.configured) body = <span className="mc-dim">Needs a Databento key on the server (DATABENTO_API_KEY).</span>;
-  else if (st.message) body = <span className="mc-bad">{st.message}</span>;
+  else if (!st.configured) body = <span className="mc-dim">Footprint unavailable. Order-flow data is not configured. Candles use separate data.</span>;
+  else if (!st.contract) body = <span className="mc-dim" role="status">Footprint unavailable. No matching contract for this New York session. Candles use separate data.</span>;
+  else if (st.message) body = <span className="mc-bad">Footprint unavailable. {st.message}</span>;
   else if (!replay) body = <span className="mc-dim">Not loaded. Footprint data is bought only in Replay (backtesting): start a replay on this day.</span>;
-  else if (st.cost == null) body = <span className="mc-dim">No price from Databento.</span>;
+  else if (st.cost == null) body = <span className="mc-dim">Footprint unavailable. No order-flow price from Databento.</span>;
   else {
     const over = (st.maxUsd != null && st.cost > st.maxUsd) || (st.totalUsd != null && (st.spentTotal ?? 0) + st.cost > st.totalUsd);
     body = (

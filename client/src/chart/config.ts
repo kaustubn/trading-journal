@@ -4,7 +4,8 @@ import { ChartAlert, cleanAlerts } from './alerts';
 import { CPAT_DEFAULT, sanitizeCpat } from './chartPatterns';
 import { CNDL_DEFAULT, sanitizeCndl } from './candlePatterns';
 import type { Chart, KLineData, Period } from 'klinecharts';
-import type { Clock } from './time';
+import { breakSessionLine, type Clock } from './time';
+import type { IndicatorDrawCallback } from 'klinecharts';
 import type { Theme } from './theme';
 import type { DrawView, Magnet } from './drawingController';
 import { CoachRules, DEFAULT_RULES, mergeRules } from './coach';
@@ -180,6 +181,39 @@ export function parseParams(key: IndKey, text: string): number[] | null {
   return parts;
 }
 
+// Leave the library's values, scaling, line preferences and legend intact.
+const drawAverages: IndicatorDrawCallback<unknown, unknown, unknown> =
+  ({ ctx, chart, indicator, xAxis, yAxis }) => {
+    const ext = indicator.extendData;
+    const tf = ext && typeof ext === 'object' && 'tfMin' in ext && typeof ext.tfMin === 'number' ? ext.tfMin : null;
+    if (!tf || tf >= 1440) return false;
+    const candles = chart.getDataList();
+    const range = chart.getVisibleRange();
+    const start = Math.max(0, range.from - 1);
+    const end = Math.min(candles.length, indicator.result.length, range.to + 1);
+    const lines = indicator.styles?.lines;
+    if (!lines?.length || lines.some(line => !line.color || !line.size)) return false;
+    indicator.figures.forEach(({ key }, index) => {
+      const line = lines[index % lines.length];
+      if (!line.color || !line.size) return;
+      ctx.strokeStyle = line.color;
+      ctx.lineWidth = line.size;
+      ctx.beginPath();
+      let pen = false;
+      for (let i = start; i < end; i++) {
+        const row = indicator.result[i];
+        const value = row && typeof row === 'object' ? Reflect.get(row, key) : undefined;
+        if (typeof value !== 'number' || !Number.isFinite(value)) { pen = false; continue; }
+        const x = xAxis.convertToPixel(i), y = yAxis.convertToPixel(value);
+        if (pen && !breakSessionLine(candles[i - 1].timestamp, candles[i].timestamp, tf)) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+        pen = true;
+      }
+      ctx.stroke();
+    });
+    return true;
+  };
+
 export function syncIndicators(chart: Chart, s: Settings, tf: number) {
   for (const key of IND_KEYS) {
     const def = INDS[key], cfg = s.indicators[key];
@@ -192,7 +226,8 @@ export function syncIndicators(chart: Chart, s: Settings, tf: number) {
       const b = cfg.bars ?? (s.look === 'tv' ? VOL_BARS_TV : VOL_BARS_STD);
       styles.bars = [{ upColor: b.up, downColor: b.down, noChangeColor: b.up, style: 'fill' }];
     }
-    const spec = { name: def.name, paneId, calcParams: cfg.params, visible: !cfg.hidden, styles, extendData: { tfMin: tf, style: cfg.nq, opts: cfg.opts, rth: s.rth, v: key === 'ES' ? esVersion() : undefined } };
+    const averages = key === 'EMA' || key === 'SMA' || key === 'VWAP';
+    const spec = { name: def.name, paneId, ...(averages ? { draw: drawAverages } : {}), calcParams: cfg.params, visible: !cfg.hidden, styles, extendData: { tfMin: tf, style: cfg.nq, opts: cfg.opts, rth: s.rth, v: key === 'ES' ? esVersion() : undefined } };
     if (cfg.on && !exists) chart.createIndicator(spec, def.main);
     else if (cfg.on) chart.overrideIndicator(spec);
     else if (exists) chart.removeIndicator({ name: def.name });

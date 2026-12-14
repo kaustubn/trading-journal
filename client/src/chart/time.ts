@@ -44,6 +44,12 @@ export function sessionDay(ms: number): number {
   return Math.floor((ms + etOffset(ms) + 6 * HOUR) / DAY);
 }
 
+// A gap breaks only the plotted path. Calculations still receive every observed bar.
+export function breakSessionLine(previous: number, current: number, tfMin: number): boolean {
+  return tfMin < 1440 && (current <= previous || current - previous > tfMin * 60000 ||
+    sessionDay(previous) !== sessionDay(current));
+}
+
 export type SessionName = 'asia' | 'london' | 'ny' | null;
 /** Asia 6pm-2am, London 2am-9:30am, New York 9:30am-4pm (all ET). */
 export function sessionOf(ms: number): SessionName {

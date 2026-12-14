@@ -9,7 +9,7 @@
 //   - PDH/PDL: from the previous CME session in the loaded bars (na for the first one).
 //   - Every bar except the last one in the data is treated as confirmed.
 import { registerIndicator, KLineData } from 'klinecharts';
-import { etMinutes, sessionDay } from './time';
+import { breakSessionLine, etMinutes, sessionDay } from './time';
 
 export interface NqLine { color: string; width: number; show: boolean }
 export interface NqStyle {
@@ -70,6 +70,7 @@ const SHAPES: { bit: number; long: boolean; color: string; text: string; diamond
 ];
 
 interface BarInfo {
+  breakBefore: boolean;
   ema: number; vwap: number; vah: number; val: number;
   ibHi: number; ibLo: number; // NaN unless IB is done (plotted value)
   pdh: number; pdl: number;
@@ -335,6 +336,7 @@ function calcNqSys(data: KLineData[], ext: NqSysExt | undefined): NqRow[] {
     rows[i] = {
       ema: fin(ema), vwap: fin(vwap), vah: fin(vah), val: fin(val),
       b: {
+        breakBefore: i > 0 && breakSessionLine(data[i - 1].timestamp, k.timestamp, tfMin),
         ema, vwap, vah, val,
         ibHi: ibDone ? ibHi : NaN, ibLo: ibDone ? ibLo : NaN,
         pdh, pdl, inIB, inORB, sig,
@@ -436,7 +438,7 @@ export function registerNqSys() {
             const v = b ? get(b) : NaN;
             if (!Number.isFinite(v)) { pen = false; continue; }
             const x = X(i), y = Y(v);
-            if (pen) ctx.lineTo(x, y); else { ctx.moveTo(x, y); pen = true; }
+            if (pen && !b?.breakBefore) ctx.lineTo(x, y); else { ctx.moveTo(x, y); pen = true; }
           }
           ctx.stroke();
         };

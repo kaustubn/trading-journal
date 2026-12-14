@@ -47,7 +47,7 @@ router.get('/baseline/:account_id', async (req: Request, res: Response) => {
       baseline: baseline(trades),
       symbol: [...symbols.entries()].sort((x, y) => y[1] - x[1])[0]?.[0] ?? null,
       account: {
-        currency: a.currency || 'INR', costPerTrade: num(a.cost_per_trade) ?? 0, type: a.account_type,
+        currency: a.currency ?? null, costPerTrade: num(a.cost_per_trade) ?? 0, type: a.account_type,
         dailyLossLimit: num(a.prop_daily_loss_limit), maxDrawdown: num(a.prop_max_drawdown),
         startingBalance: num(a.prop_starting_balance), profitTarget: num(a.prop_profit_target),
       },

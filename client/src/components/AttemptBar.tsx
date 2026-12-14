@@ -8,6 +8,7 @@ export interface AttemptLite {
   seq: number;
   label: string;
   status: 'active' | 'passed' | 'blown';
+  trades: number;
 }
 
 interface Props {
@@ -45,14 +46,14 @@ export default function AttemptBar({ account_id, attempts, selectedAttempt, onSe
   return (
     <div className="attempt-bar">
       <div className="ab-left">
-        <span className="ab-cur">Current run</span>
+        <span className="ab-cur">Latest run</span>
         <span className="ab-label">{current.label}</span>
         <span className={`ab-badge ${st.cls}`}><st.icon className="ic-sm" /> {st.label}</span>
       </div>
 
       <div className="ab-mid">
-        <label className="ab-view">Viewing</label>
-        <select
+        <label className="ab-view" htmlFor="view-attempt">Viewing</label>
+        <select id="view-attempt"
           value={selectedAttempt ?? 'all'}
           onChange={e => onSelect(e.target.value === 'all' ? null : Number(e.target.value))}
         >

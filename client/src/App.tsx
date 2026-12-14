@@ -32,6 +32,7 @@ import Challenges from './components/Challenges';
 import Coach from './components/Coach';
 import Emotions from './components/Emotions';
 import DataTable from './components/DataTable';
+import { defaultAttempt } from './utils/attemptView';
 import AttemptBar, { AttemptLite } from './components/AttemptBar';
 import UpgradeWall from './components/UpgradeWall';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -161,7 +162,7 @@ export default function App() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [manualRevision, setManualRevision] = useState(0);
   const [habitsKey, setHabitsKey] = useState(0); // bumps the discipline card after a debrief
-  const [selectedAccount, setSelectedAccount] = useState<number | null>(null);
+  const [selectedAccount, selectAccount] = useState<number | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [dailySummaries, setDailySummaries] = useState<DailySummary[]>([]);
   const [trades, setTrades] = useState<Trade[]>([]);
@@ -192,8 +193,16 @@ export default function App() {
   });
   const [range, setRange] = useState<{ from: string | null; to: string | null; label: string }>({ from: null, to: null, label: 'All time' });
   const [overtrading, setOvertrading] = useState<any>(null);
+  // Mutations can finish after switching accounts, including A → B → A.
+  const accountGeneration = useRef(0);
+  const scope = accountGeneration.current;
+  const attemptRequest = useRef(0);
+  const dailyRequest = useRef(0);
+  const tradesRequest = useRef(0);
   const [attempts, setAttempts] = useState<AttemptLite[]>([]);
-  const [selectedAttempt, setSelectedAttempt] = useState<number | null>(null); // null = All attempts
+  // undefined follows the current default. An explicit null keeps the user's All selection.
+  const [attemptChoice, setSelectedAttempt] = useState<number | null>();
+  const selectedAttempt = attemptChoice === undefined ? defaultAttempt(attempts) : attemptChoice;
 
   // Mobile: the sidebar is a slide-in drawer
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -318,16 +327,27 @@ export default function App() {
     }
   }, [month, year, userId, token, selectedAccount, selectedAttempt]);
 
-  // When the account changes, load its attempts and default to the latest run
+  // Clear the previous account's filter in the same render as the switch.
+  const setSelectedAccount = (id: number | null) => {
+    if (id === selectedAccount) return;
+    ++accountGeneration.current;
+    ++attemptRequest.current; ++dailyRequest.current; ++tradesRequest.current;
+    setOvertrading(null);
+    setSelectedAttempt(undefined); setAttempts([]); setDailySummaries([]); setTrades([]);
+    setLoading(false);
+    selectAccount(id);
+  };
+
   useEffect(() => {
-    if (selectedAccount) fetchAttempts(true);
-    else { setAttempts([]); setSelectedAttempt(null); }
-  }, [selectedAccount]);
+    if (selectedAccount) fetchAttempts();
+    return () => { ++attemptRequest.current; };
+  }, [selectedAccount, token]);
 
   useEffect(() => {
     if (token && selectedAccount) {
       axios.get(`/api/overtrading/${selectedAccount}`, { headers: { Authorization: `Bearer ${token}` } })
-        .then(r => setOvertrading(r.data.data)).catch(() => setOvertrading(null));
+        .then(r => { if (scope === accountGeneration.current) setOvertrading(r.data.data); })
+        .catch(() => { if (scope === accountGeneration.current) setOvertrading(null); });
     }
   }, [selectedAccount, token]);
 
@@ -360,6 +380,8 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    setSelectedAccount(null);
+    setAccounts([]);
     setToken(null);
     setUserId(null);
     localStorage.removeItem('token');
@@ -381,30 +403,36 @@ export default function App() {
     }
   };
 
-  const fetchAttempts = async (autoSelectLatest = false) => {
+  const fetchAttempts = async () => {
+    if (scope !== accountGeneration.current) return;
+    const request = ++attemptRequest.current;
     if (!selectedAccount) { setAttempts([]); return; }
     try {
       const r = await axios.get(`/api/accounts/${selectedAccount}/attempts`);
-      const list: AttemptLite[] = (r.data.data || []).map((a: any) => ({ id: a.id, seq: a.seq, label: a.label, status: a.status }));
-      setAttempts(list);
-      // On account switch, default to viewing the latest (live) run
-      if (autoSelectLatest && list.length > 0) setSelectedAttempt(list[list.length - 1].id);
-    } catch (e) { console.error('Error fetching attempts:', e); setAttempts([]); }
+      if (request !== attemptRequest.current) return;
+      setAttempts(r.data.data || []);
+    } catch {
+      if (request === attemptRequest.current) { setAttempts([]); setSelectedAttempt(undefined); }
+    }
   };
 
   const fetchDailySummaries = async () => {
+    if (scope !== accountGeneration.current) return;
+    const request = ++dailyRequest.current;
     try {
       const response = await axios.get('/api/daily-summary', {
         headers: { Authorization: `Bearer ${token}` },
         params: { month, year, account_id: selectedAccount || undefined, attempt: selectedAttempt || undefined }
       });
-      setDailySummaries(response.data.data || []);
+      if (request === dailyRequest.current) setDailySummaries(response.data.data || []);
     } catch (error) {
       console.error('Error fetching daily summaries:', error);
     }
   };
 
   const fetchTrades = async () => {
+    if (scope !== accountGeneration.current) return;
+    const request = ++tradesRequest.current;
     setLoading(true);
     try {
       const response = await axios.get('/api/trades', {
@@ -415,11 +443,11 @@ export default function App() {
           attempt: selectedAttempt || undefined
         }
       });
-      setTrades(response.data.data || []);
+      if (request === tradesRequest.current) setTrades(response.data.data || []);
     } catch (error) {
       console.error('Error fetching trades:', error);
     } finally {
-      setLoading(false);
+      if (request === tradesRequest.current) setLoading(false);
     }
   };
 
@@ -696,7 +724,7 @@ export default function App() {
                   account_id={selectedAccount}
                   attempts={attempts}
                   selectedAttempt={selectedAttempt}
-                  onSelect={setSelectedAttempt}
+                  onSelect={id => { if (scope === accountGeneration.current) setSelectedAttempt(id); }}
                   onChanged={() => { fetchAttempts(); fetchDailySummaries(); if (selectedDate) fetchTrades(); }}
                   onOpenChallenges={() => setView('challenges')}
                 />
@@ -717,7 +745,7 @@ export default function App() {
                 </div>
               )}
               {token && selectedAccount && (
-                <ErrorBoundary name="Overview"><Overview key={manualRevision} token={token} account_id={selectedAccount} from={range.from} to={range.to} attempt={selectedAttempt} /></ErrorBoundary>
+                <ErrorBoundary name="Overview"><Overview key={[userId, selectedAccount, selectedAttempt, manualRevision].join(':')} token={token} account_id={selectedAccount} from={range.from} to={range.to} attempt={selectedAttempt} /></ErrorBoundary>
               )}
               {token && selectedAccount && (
                 <ErrorBoundary name="Focus">
@@ -812,7 +840,7 @@ export default function App() {
             <ErrorBoundary name="Checklist"><Checklist /></ErrorBoundary>
           )}
           {token && view === 'goals' && (
-            <ErrorBoundary name="Goals"><GoalsPage token={token} account_id={selectedAccount} /></ErrorBoundary>
+            <ErrorBoundary name="Goals"><GoalsPage key={[userId, selectedAccount].join(':')} token={token} account_id={selectedAccount} /></ErrorBoundary>
           )}
           {token && view === 'news' && (
             <ErrorBoundary name="News"><NewsPage token={token} isAdmin={isAdmin} research={isAdmin ? (
