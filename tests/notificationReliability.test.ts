@@ -5,6 +5,8 @@ import { sendTelegram, deliver, type AlertUser } from '../src/services/alertsEng
 import * as webPush from '../src/services/webPush';
 import { PushDeliveryUnconfirmed } from '../src/services/pushDestination';
 
+// The fixture explicitly pins the simulated private destinations.
+Object.assign(process.env,{ALERT_OWNER_ID:'1',ALERT_TELEGRAM_BOT_TOKEN:'synthetic',ALERT_PUSH_DEVICE_ID:'2',ALERT_TELEGRAM_CHAT_ID:'101',ALERT_NOT_BEFORE:'2026-01-01T00:00:00Z'});
 const recipient = {user_id: 1, tg: true, push: true, token: 'synthetic', chat: '101'} as AlertUser;
 
 test('an HTTP success without a matching Telegram receipt stays unconfirmed', async t => {
@@ -33,4 +35,16 @@ test('only explicit provider refusals can authorize a retry', async t => {
   await assert.rejects(deliver(recipient,'sample',''),DeliveryPartial);
   f.mock.mockImplementation(async()=>Response.json({ok:false,error_code:500},{status:500}));
   await assert.rejects(sendTelegram('synthetic','101','sample'),PushDeliveryUnconfirmed);
+});
+
+test('Telegram refuses alternate chats, groups, missing pins and a substitute bot before network I/O',async t=>{
+  const f=t.mock.method(globalThis,'fetch',async()=>Response.json({ok:true,result:{message_id:12,chat:{id:101}}}));
+  for (const id of ['1010','-101','0101','',' 101']) await assert.rejects(sendTelegram('synthetic',id,'sample'));
+  await assert.rejects(sendTelegram('substitute','101','sample'));
+  delete process.env.ALERT_TELEGRAM_CHAT_ID;
+  try { await assert.rejects(sendTelegram('synthetic','101','sample')); }
+  finally { process.env.ALERT_TELEGRAM_CHAT_ID='101'; }
+  assert.equal(f.mock.callCount(),0);
+  await sendTelegram('synthetic','101','sample');
+  assert.equal(f.mock.callCount(),1);
 });

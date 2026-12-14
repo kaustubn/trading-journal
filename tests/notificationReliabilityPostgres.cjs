@@ -7,6 +7,7 @@ const { once } = require('node:events');
 const { Pool } = require('pg');
 const appPool = require('../src/db').default;
 const { deliverOnce, DeliveryRejected, DeliverySuppressed } = require('../src/services/alertDelivery');
+Object.assign(process.env,{ALERT_OWNER_ID:'1',ALERT_NOT_BEFORE:'2026-01-01T00:00:00Z',ALERT_TELEGRAM_CHAT_ID:'101',ALERT_TELEGRAM_BOT_TOKEN:'mock'});
 const { deliverScheduled } = require('../src/services/alertsEngine');
 const { runMigrations } = require('../src/db/migrations');
 const migration = {id:'020_alert_delivery',sql:fs.readFileSync(path.join(__dirname,'../src/db/migrations/020_alert_delivery.sql'),'utf8')};
@@ -128,7 +129,8 @@ if (process.argv[2] === 'interrupted-worker') {
     const {tickUser}=require('../src/services/alertsEngine');
     sub.mock.method(require('../src/news/live'),'upcoming',async()=>{throw Error('mock feed unavailable');});
     const rules=sub.mock.method(require('../src/services/habitsData'),'violations',async()=>{throw Error('mock assessment unavailable');});
-    sub.mock.method(require('../src/services/propStatus'),'getPropStatus',async()=>({configured:true,currentRuleApplicable:true,ruleVersion:'v1',attemptId:9,
+    let firmToday='2026-12-01';
+    sub.mock.method(require('../src/services/propStatus'),'getPropStatus',async()=>({configured:true,currentRuleApplicable:true,ruleVersion:'v1',attemptId:9,firmToday,
       drawdownState:'confirmed_breach',historicalBreachDay:'2026-12-01'}));
     const sent=[];
     const user={user_id:1,account_id:10,news:true,rules:true,prop:true,lead_min:15};
@@ -138,6 +140,10 @@ if (process.argv[2] === 'interrupted-worker') {
     assert.deepEqual(await tickUser(user,Date.now(),async()=>assert.fail('duplicate submission'),()=>{failures++;}),[]);
     assert.equal(failures,2);
     assert.deepEqual(sent,['standing:10:9:v1:floor:2026-12-01']);
+    firmToday='2026-12-02';
+    const {sendPropAlerts}=require('../src/services/alertsEngine');
+    assert.deepEqual(await sendPropAlerts({...user,account_id:11},Date.now(),async()=>{sent.push('stale');}),[]);
+    assert.equal(sent.length,1);
   });
   await t.test('permissions, quiet window, recipient changes and ownership are checked at send time',async () => {
     const u={user_id:1,account_id:10,tg:true,push:false,token:'mock',chat:'101'};

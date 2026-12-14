@@ -75,7 +75,23 @@ export default function PropStatus({ token, accountId, attempt }: PropStatusProp
 
   if (loading) return null;
 
-  const configuredMonitor = <>{status?.configuredRisk && <div role="status"><strong>{status.configuredRisk.label}</strong>
+  const l=status?.lucid;
+  const usd=(x:number|null)=>x==null?'unavailable':money(x,2,'USD ');
+  const configuredMonitor = l ? <section role="status" aria-label="LucidFlex evaluation">
+    <strong>LucidFlex $25K evaluation · {status.configuredRisk.label}</strong>
+    <p>Attempt ID {l.attempt ?? 'unavailable'} · {l.day ?? 'no session'} · 6 PM New York rollover.
+      {' '}Journal closes only. Start date and live liquidation equity unverified. An intraday floor touch still counts.</p>
+    <div>Recorded profit {usd(l.profit)} · base target {usd(status.target)} · remaining including consistency {usd(l.remaining)}</div>
+    <div>Highest day {usd(l.bestDay)} · configured cap {status.consistencyPct ?? 'unknown'}% · required total {usd(l.requiredTotal)}</div>
+    <div>EOD floor {usd(l.floor)} {l.locked?'(locked)':''} · room {usd(l.buffer)} · daily loss room {usd(l.dailyRoom)}</div>
+    {l.reason && <p>{l.reason}</p>}
+    {l.warnings.map((w:{kind:string;text:string})=><div key={w.kind} role="alert">{w.text}</div>)}
+    <small>Lucid rules checked Dec 14, 2026 ·{' '}
+      <a href="https://support.lucidtrading.com/en/articles/12945790-lucidflex-evaluation-account" target="_blank" rel="noreferrer">$1,250 goal, 2 minis or 20 micros</a> ·{' '}
+      <a href="https://support.lucidtrading.com/en/articles/12945815-lucidflex-drawdown" target="_blank" rel="noreferrer">$1,000 EOD trail, $25,100 locked floor</a> ·{' '}
+      <a href="https://support.lucidtrading.com/en/articles/12945805-lucidflex-consistency-percentage" target="_blank" rel="noreferrer">40% standard / 50% optional</a> ·{' '}
+      <a href="https://support.lucidtrading.com/en/articles/16226050-lucidflex-customization" target="_blank" rel="noreferrer">Optional daily lockout</a>. Confirm the exact amount and any cushion with Lucid.</small>
+  </section> : <>{status?.configuredRisk && <div role="status"><strong>{status.configuredRisk.label}</strong>
         <div>Recorded closes · daily room {status.configuredRisk.dailyHeadroom == null ? 'unavailable' : money(status.configuredRisk.dailyHeadroom,2)}
         {' · '}drawdown room {status.configuredRisk.drawdownHeadroom == null ? 'unavailable' : money(status.configuredRisk.drawdownHeadroom,2)}</div>
         {status.configuredRisk.reason && <small>{status.configuredRisk.reason}</small>}</div>}</>;

@@ -133,11 +133,11 @@ export default function Overview({ token, account_id, from, to, attempt }: Overv
     <div className="overview">
       <div className="ov-kpis">
         <div className="ov-kpi big">
-          <div className="ov-label">{num(d.costPerTrade) > 0 ? 'Net P&L (after charges)' : 'Net P&L'}<InfoTip term="netPnl" align="left" /></div>
-          <div className={`ov-value ${num(d.netAfterCharges) >= 0 ? 'positive' : 'negative'}`}>{money(d.netAfterCharges, 0)}</div>
+          <div className="ov-label">{d.charges != null ? 'Net P&L (after charges)' : 'Net P&L'}<InfoTip term="netPnl" align="left" /></div>
+          <div className={`ov-value ${!d.netAfterCharges ? '' : Number(d.netAfterCharges) > 0 ? 'positive' : 'negative'}`}>{d.netAfterCharges==null?'n/a':money(d.netAfterCharges,2,d.currency+' ')}</div>
           <div className="ov-sub">
-            {num(d.costPerTrade) > 0
-              ? <>gross {money(d.grossPnl, 0)} − {money(d.charges, 0)} charges</>
+            {d.charges != null
+              ? <>gross {money(d.grossPnl,2,d.currency+' ')} − {money(d.charges,2,d.currency+' ')} charges</>
               : <>{num(d.totalTrades).toLocaleString()} {num(d.totalTrades) === 1 ? 'trade' : 'trades'} · {d.tradingDays} {num(d.tradingDays) === 1 ? 'day' : 'days'}</>}
           </div>
         </div>
@@ -180,7 +180,7 @@ export default function Overview({ token, account_id, from, to, attempt }: Overv
                 </>
               ) : (
                 <button className="ov-cost-btn" onClick={() => setEditCost(true)} title="Commissions + fees per trade, subtracted from Net P&L">
-                  <Settings2 className="ic-sm" /> {num(d.costPerTrade) > 0 ? `${sym}${num(d.costPerTrade)}/trade charges` : 'Set charges per trade'}
+                  <Settings2 className="ic-sm" /> {d.charges != null ? `${sym}${num(d.costPerTrade)}/trade charges` : 'Set charges per trade'}
                 </button>
               )}
             </div>

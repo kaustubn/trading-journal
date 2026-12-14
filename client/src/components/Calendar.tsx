@@ -144,7 +144,7 @@ export default function Calendar({
                   {dayData?.blown && <div className="day-blown"><Flame className="ic-sm" /> blown</div>}
                   {dayData && (
                     <>
-                      <div className="day-pnl">{money(dayData.daily_pnl, 0)}</div>
+                      <div className="day-pnl">{dayData.daily_pnl == null ? 'n/a' : money(dayData.daily_pnl, 2)}</div>
                       <div className="trade-count">{dayData.trade_count} trades</div>
                     </>
                   )}

@@ -141,3 +141,17 @@ export function convertCents(cents: number, from: Currency, to: Currency, quote?
   if (!safe(result)) return unavailable('Converted amount exceeds exact cent range');
   return {ok: true as const, cents: Number(result), currency: to, source: quote.source, asOf: quote.asOf};
 }
+
+/** Realized net divided by the planned stop's price risk. Never use a generic multiplier or an FX assumption. */
+export function journalR(row: {symbol?:unknown;delivery_contract?:unknown;currency?:unknown;
+    entry_price?:unknown;stop_loss?:unknown;quantity?:unknown;side?:unknown}, net: number|null) {
+  const contract=deliveryContract(row.delivery_contract);
+  const side=row.side, quantity=Number(row.quantity);
+  if (net==null || !Number.isFinite(net) || !contract || typeof row.symbol!=='string' ||
+      (side!=='long' && side!=='short') || !row.stop_loss) return null;
+  const risk=calculateTrade({symbol:row.symbol,entryContract:contract,entry:Number(row.entry_price),
+    side,quantity,exits:[{price:Number(row.stop_loss),quantity,contract}]});
+  if(!risk.ok || risk.currency!==row.currency || risk.grossCents>=0) return null;
+  const cents=Math.round(net*100);
+  return Number.isSafeInteger(cents) && cents/100===net ? cents/(-risk.grossCents) : null;
+}

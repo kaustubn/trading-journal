@@ -63,8 +63,7 @@ function Notifications({ token }: { token: string }) {
       const sub = (await reg.pushManager.getSubscription()) ?? await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
       const r = await axios.post('/api/alerts/push/subscribe', { subscription: sub.toJSON(), label: deviceLabel() }, auth);
       setS(r.data.settings); setHere(true);
-      await axios.post('/api/alerts/push/test', {}, auth).catch(() => null);
-      setMsg({ ok: true, t: 'On. A test notification is on its way.' });
+      setMsg({ ok: true, t: 'Device registered. Delivery requires owner approval.' });
     } catch (e: any) { setMsg({ ok: false, t: e?.response?.data?.error || e?.message || 'Could not turn notifications on.' }); }
     setBusy(false);
   };
@@ -77,10 +76,6 @@ function Notifications({ token }: { token: string }) {
       setHere(false); setMsg({ ok: true, t: 'Off on this device.' });
     } catch (e: any) { setMsg({ ok: false, t: e?.message || 'Could not turn off.' }); }
     setBusy(false);
-  };
-  const test = async () => {
-    setMsg(null);
-    try { await axios.post('/api/alerts/push/test', {}, auth); setMsg({ ok: true, t: 'Test sent.' }); } catch (e: any) { setMsg({ ok: false, t: e?.response?.data?.error || 'Test failed.' }); }
   };
   if (!s) return null;
   const on = here && s.push_enabled;
@@ -97,7 +92,7 @@ function Notifications({ token }: { token: string }) {
             <div className="hb-dim">Big releases {s.lead_min}–{Math.max(0, s.lead_min - 10)} min before, breaking market news, and fast NQ moves. Checked every 10 min on weekdays (about 3:00 to 17:00 BC), every 2 hours at night and on weekends.</div></div>
         </div>
         <div className="hb-row">
-          {on ? (<><button className="hb-btn" onClick={test}>Test</button><button className="hb-btn" onClick={() => setOpen(!open)}>Choose</button><button className="hb-btn" disabled={busy} onClick={turnOff}>Turn off</button></>)
+          {on ? (<><button className="hb-btn" onClick={() => setOpen(!open)}>Choose</button><button className="hb-btn" disabled={busy} onClick={turnOff}>Turn off</button></>)
             : <>{anyOn && <button className="hb-btn" onClick={() => setOpen(!open)} title="Which alerts and quiet hours (for all your devices)">Choose</button>}
                 <button className="hb-btn primary" disabled={busy || !supported || (isIos && !standalone)} onClick={turnOn}>Turn on</button></>}
         </div>

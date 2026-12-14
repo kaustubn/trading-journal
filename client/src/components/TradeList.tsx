@@ -15,6 +15,9 @@ interface Trade {
   exit_price?: number;
   quantity: number;
   pnl?: number;
+  net_pnl?: number|null;
+  net_r?: number|null;
+  currency?: string;
   setup_tag?: string;
   grade?: string;
   notes?: string;
@@ -83,14 +86,14 @@ export default function TradeList({ trades, loading, token, onTradeSaved }: Trad
             <th>Exit</th>
             <th>Price</th>
             <th>Qty</th>
-            <th>P&L</th>
+            <th>Net P&L</th>
             <th>Setup</th>
             <th>Grade</th>
           </tr>
         </thead>
         <tbody>
           {trades.map(trade => (
-            <tr key={trade.id} className={`trade-row ${trade.pnl && trade.pnl > 0 ? 'win' : 'loss'} ${sel.has(trade.id) ? 'sel' : ''}`}>
+            <tr key={trade.id} className={`trade-row ${!trade.net_pnl ? '' : trade.net_pnl > 0 ? 'win' : 'loss'} ${sel.has(trade.id) ? 'sel' : ''}`}>
               <td className="col-check" onClick={e => e.stopPropagation()}>
                 <input type="checkbox" aria-label={`Select trade ${trade.id}`} checked={sel.has(trade.id)} onChange={() => toggle(trade.id)} />
               </td>
@@ -99,8 +102,8 @@ export default function TradeList({ trades, loading, token, onTradeSaved }: Trad
               <td onClick={() => setSelectedTrade(trade)}>{trade.exit_time ? new Date(trade.exit_time).toLocaleTimeString() : '-'}</td>
               <td onClick={() => setSelectedTrade(trade)}>{money(trade.entry_price)}{trade.exit_price ? ` → ${money(trade.exit_price)}` : ''}</td>
               <td onClick={() => setSelectedTrade(trade)}>{trade.quantity}</td>
-              <td className={trade.pnl && trade.pnl > 0 ? 'positive' : 'negative'} onClick={() => setSelectedTrade(trade)}>
-                {money(trade.pnl)}
+              <td className={!trade.net_pnl ? '' : trade.net_pnl > 0 ? 'positive' : 'negative'} onClick={() => setSelectedTrade(trade)}>
+                {trade.net_pnl==null?'n/a':money(trade.net_pnl,2,trade.currency+' ')}
               </td>
               <td>
                 <div className="row-chips">

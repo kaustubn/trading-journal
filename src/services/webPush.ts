@@ -1,3 +1,4 @@
+import { alertScope } from './alertScope';
 // App notifications (Web Push): the phone / desktop shows them even when the journal is closed.
 // The server's VAPID key pair is made once on first use and kept in app_kv (private key encrypted with
 // ENCRYPTION_KEY), so nobody has to create or paste a key. Each browser that turns notifications on stores one row
@@ -136,7 +137,9 @@ export async function pushUser(userId: number, msg: PushMsg, requireAll = false)
 }
 
 async function sendOwnedDevices(userId: number, msg: PushMsg, requireAll = false): Promise<number> {
-  const r = await pool.query<Device>('SELECT id, endpoint FROM push_subs WHERE user_id = $1 LIMIT $2', [userId, deviceLimit + 1]);
+  const scope = alertScope();
+  if (!scope?.device || userId !== scope.owner) return 0;
+  const r = await pool.query<Device>('SELECT id, endpoint FROM push_subs WHERE user_id = $1 AND id = $2', [userId, scope.device]);
   if (r.rows.length > deviceLimit) throw new Error('Device list requires owner review');
   const payload = JSON.stringify({ title: msg.title.slice(0, 120), body: msg.body.slice(0, 900), url: msg.url ?? '/?view=news', tag: msg.tag });
   let ok = 0, failed = 0, uncertain = 0, expired = 0;

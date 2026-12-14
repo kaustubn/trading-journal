@@ -1,8 +1,12 @@
-import { COLS, PAGE_SIZE, SortKey, orderedTradeLogRows, tradeLogView, tradeLogCsv } from '../shared/tradeLog';
+import { executionReport, groupedTrades } from '../services/executionReports';
+import { modeledOriginSql } from '../db/tradeOrigin';
+import { genuineDateSql, reportEvidenceSql, sessionTimestamp } from '../db/reportEvidence';
+import { confirmedCents, dailyReports, reportMoney } from '../shared/dailyReports';
+import { COLS, packTradePage, PAGE_SIZE, SortKey, orderedTradeLogRows, tradeLogView, tradeLogCsv } from '../shared/tradeLog';
 import { Router, Request, Response } from 'express';
 import pool from '../db';
 import { randomUUID } from 'node:crypto';
-import { instrumentSpec, malformedDeliverySymbol } from '../shared/financialEngine';
+import { journalR, instrumentSpec, malformedDeliverySymbol } from '../shared/financialEngine';
 import { accountGross, tradeEvidence } from '../shared/tradeEvidence';
 import { instantMs } from '../shared/executionAttribution';
 import { tradeCache } from '../cache';
@@ -10,16 +14,41 @@ import { getCurrentAttemptId } from './attempts';
 
 const router = Router();
 
-// Returns the SQL expression for an account's "session day" timestamp.
-// If the account rolls its trading day at hour H (day_boundary_hour, e.g. 15 = 3 PM),
-// shift by (24-H) hours so the roll lands on midnight; DATE() then buckets by session.
-async function sessionExpr(account_id: any, user_id: any): Promise<string> {
-  if (!account_id) return 't.entry_time';
-  const r = await pool.query('SELECT day_boundary_hour FROM accounts WHERE id = $1 AND user_id = $2', [account_id, user_id]);
-  const b = Number(r.rows[0]?.day_boundary_hour) || 0;
-  if (b > 0 && b < 24) return `(t.entry_time + interval '${24 - b} hours')`;
-  return 't.entry_time';
+// Keep the original recorded amount separate, including for historical CSV exports.
+function priced(t: Record<string,any>, dayNet?: Map<number,number|null>) {
+  const {valuation, ...row}=t;
+  const cents = (basis:'gross'|'net') => !valuation ? null : confirmedCents({...valuation,
+    currency:row.currency,account_id:row.account_id,trade_date:''}, basis);
+  const gross=cents('gross'), net=cents('net');
+  const net_pnl = dayNet ? dayNet.get(row.id) ?? null : net===null?null:reportMoney(net,0);
+  return {...row, net_pnl, net_r:journalR({...row,side:valuation?.side,delivery_contract:valuation?.delivery_contract},net_pnl),
+    gross_pnl:gross===null?null:reportMoney(gross,0)};
 }
+// A different owner, query, or data revision gets a new array from projectOwned.
+// Keep the projection only while that exact cache entry remains reachable.
+type LogRows = readonly Readonly<Record<string, any>>[];
+const netRows = new WeakMap<LogRows, LogRows>();
+function netViewRows(rows: LogRows): LogRows {
+  const hit = netRows.get(rows);
+  if (hit) return hit;
+  const result = rows.map(r => {
+    const entry = priced(r);
+    return {...entry, recorded_pnl: r.pnl, pnl: entry.net_pnl};
+  });
+  netRows.set(rows, result);
+  return result;
+}
+
+function logRow(t: Readonly<Record<string, any>>, table: boolean) {
+  if (!table) return {...t, pnl: t.recorded_pnl};
+  // The table and its edit dialog use the recorded amount, net and net R.
+  const {broker_trade_id, recorded_pnl, gross_pnl, attempt_id, ...visible} = t;
+  return {...visible, pnl: recorded_pnl};
+}
+
+const logValuation = `a.currency, CASE WHEN t.financial_evidence IS NOT NULL AND NOT ${modeledOriginSql}
+  THEN (SELECT row_to_json(e) FROM (SELECT ${reportEvidenceSql},
+    t.financial_evidence->>'closeInstantUtc' AS "valuationInstant", t.financial_evidence->>'side' AS side) e) END AS valuation`;
 
 // Get trades by date and account
 router.get('/trades', async (req: Request, res: Response) => {
@@ -28,8 +57,10 @@ router.get('/trades', async (req: Request, res: Response) => {
     const user_id = req.userId;
 
     // Exclude the heavy screenshot blob from the list; expose a flag instead
+    const netView=req.query.basis==='net';
+    const projection=netView || req.query.page===undefined ? logValuation+', ' : '';
     let query = `
-      SELECT t.id, t.account_id, t.broker_trade_id, t.symbol, t.entry_time, t.exit_time,
+      SELECT ${projection}t.id, t.account_id, t.broker_trade_id, t.symbol, t.entry_time, t.exit_time,
              t.entry_price, t.exit_price, t.quantity, t.pnl, t.setup_tag, t.notes,
              t.tags, t.stop_loss, t.target, t.rating, t.grade, t.attempt_id,
              t.session, t.test_type, t.timeframe, t.tf_align, t.planned_rr,
@@ -40,9 +71,19 @@ router.get('/trades', async (req: Request, res: Response) => {
     `;
     const params: any[] = [user_id];
 
-    if (date) {
-      const sess = await sessionExpr(account_id, user_id);
-      query += ` AND DATE(${sess}) = $${params.length + 1}`;
+    if (req.query.page !== undefined && date) return res.status(400).json({error:'A Trade Log page uses an account and optional attempt'});
+    let dayNet: Map<number,number|null> | undefined;
+    if (date && req.query.basis !== 'journal-activity') {
+      const report = await executionReport(user_id!,account_id ? Number(account_id) : null,attempt ? Number(attempt) : null);
+      const selected = groupedTrades(report.dated.filter(t => t.trade_date === date));
+      dayNet = new Map(selected.map(t => [t.id,t.net === null ? null : reportMoney(t.net,0)]));
+      const ids = selected.map(t => t.id);
+      query += ' AND t.id = ANY($2::int[])';
+      params.push(ids);
+    }
+    if (!date && req.query.exclude_practice === '1') query += ` AND NOT ${modeledOriginSql}`;
+    if (date && req.query.basis === 'journal-activity') {
+      query += ` AND NOT ${modeledOriginSql} AND ${genuineDateSql} AND DATE(${sessionTimestamp}) = $${params.length + 1}`;
       params.push(date);
     }
 
@@ -76,10 +117,22 @@ router.get('/trades', async (req: Request, res: Response) => {
         (rows, revision) => {
           if (req.query.revision !== undefined && req.query.revision !== revision) return { stale:true } as const;
           const text = String(req.query.q ?? '');
-          if (csv) return { csv: tradeLogCsv(orderedTradeLogRows(rows, text, filters, sort as SortKey, Number(dir), locale)) };
-          const {ordered, totals, setups} = tradeLogView(rows, text, filters, sort as SortKey, Number(dir), locale);
+          if (!netView) {
+            if (csv) return { csv: tradeLogCsv(orderedTradeLogRows(rows, text, filters, sort as SortKey, Number(dir), locale)) };
+            const {ordered, totals, setups} = tradeLogView(rows, text, filters, sort as SortKey, Number(dir), locale);
+            const current = Math.min(page, Math.max(0, Math.ceil(ordered.length / PAGE_SIZE) - 1));
+            return { data: ordered.slice(current * PAGE_SIZE,(current+1)*PAGE_SIZE),totals,setups,revision,sourceCount:rows.length,page:current };
+          }
+          const evaluated = netViewRows(rows);
+          if (csv) {
+            const selected=orderedTradeLogRows(evaluated,text,filters,sort as SortKey,Number(dir),locale);
+            return {csv:tradeLogCsv(selected.map(t=>({...t,pnl:t.recorded_pnl})))};
+          }
+          const {ordered, totals, setups} = tradeLogView(evaluated, text, filters, sort as SortKey, Number(dir), locale);
           const current = Math.min(page, Math.max(0, Math.ceil(ordered.length / PAGE_SIZE) - 1));
-          return { data: ordered.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE), totals, setups, revision, sourceCount: rows.length, page: current };
+          const table = req.query.view === 'table';
+          const items = ordered.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map(t => logRow(t, table));
+          return { data: table ? packTradePage(items) : items, totals: {...totals, net_pnl:rows[0]?.currency ? totals.recordedTotal : null, currency:rows[0]?.currency}, setups, revision, sourceCount: rows.length, page: current };
         });
       if (!result) return res.status(404).json({error:'Account unavailable'});
       if ('stale' in result) return res.status(409).json({error:'Trade history changed'});
@@ -94,7 +147,7 @@ router.get('/trades', async (req: Request, res: Response) => {
     const result = Number.isInteger(acc) && acc > 0
       ? await tradeCache.query(acc, query, params)
       : await pool.query(query, params);
-    res.json({ data: result.rows });
+    res.json({ data: result.rows.map(t=>priced(t,dayNet)) });
   } catch (error) {
     console.error('Error fetching trades:', error);
     res.status(500).json({ error: 'Failed to fetch trades' });
@@ -107,12 +160,12 @@ router.get('/trades/:id', async (req: Request, res: Response) => {
     const user_id = req.userId;
     const { id } = req.params;
     const r = await pool.query(
-      `SELECT t.* FROM trades t JOIN accounts a ON t.account_id = a.id
+      `SELECT t.*, ${logValuation} FROM trades t JOIN accounts a ON t.account_id = a.id
        WHERE t.id = $1 AND a.user_id = $2`,
       [id, user_id]
     );
     if (r.rows.length === 0) return res.status(404).json({ error: 'Not found' });
-    res.json({ data: r.rows[0] });
+    res.json({ data: priced(r.rows[0]) });
   } catch (error) {
     console.error('Error fetching trade:', error);
     res.status(500).json({ error: 'Failed to fetch trade' });
@@ -126,8 +179,8 @@ router.get('/daily-summary', async (req: Request, res: Response) => {
     const { month, year, account_id, attempt } = req.query;
     const user_id = req.userId;
 
-    const startDate = new Date(Number(year), Number(month) - 1, 1);
-    const endDate = new Date(Number(year), Number(month), 0);
+    const startDate = new Date(Date.UTC(Number(year), Number(month) - 1, 1));
+    const endDate = new Date(Date.UTC(Number(year), Number(month), 0));
 
     const params: any[] = [
       user_id,
@@ -144,63 +197,40 @@ router.get('/daily-summary', async (req: Request, res: Response) => {
       accountFilter += ` AND t.attempt_id = $${params.length}`;
     }
 
-    // Futures "session day": if the account rolls its trading day at hour H (e.g. 15:00),
-    // shift times by (24-H) so the boundary lands on midnight, then group by that date.
-    const sess = await sessionExpr(account_id, user_id);
+    // Read only valuation evidence. Legacy pnl and configured fee estimates have no reliable basis.
+    const report = req.query.basis === 'journal-activity' ? null :
+      await executionReport(user_id!,account_id ? Number(account_id) : null,attempt ? Number(attempt) : null);
+    let legacy: any[] = [];
+    if (!report) {
+    legacy = (await pool.query(
+      `SELECT t.account_id, a.currency, CASE WHEN ${genuineDateSql} THEN to_char(DATE(${sessionTimestamp}), 'YYYY-MM-DD') END AS trade_date,
+              ${reportEvidenceSql}
+       FROM trades t JOIN accounts a ON t.account_id = a.id
+       WHERE a.user_id = $1 AND (NOT (${genuineDateSql}) OR DATE(${sessionTimestamp}) BETWEEN $2 AND $3)${accountFilter}
+       ORDER BY trade_date, t.account_id`, params
+    )).rows;
 
-    // Per-instrument commissions → net daily P&L (micros e.g. MNQ cost less than minis e.g. NQ).
-    // Only applied when the account has a mini rate set; otherwise daily P&L stays gross.
-    let commExpr = '';
-    if (account_id) {
-      const acc = await pool.query('SELECT cost_per_trade, micro_cost_per_trade FROM accounts WHERE id = $1 AND user_id = $2', [account_id, user_id]);
-      const miniRate = Number(acc.rows[0]?.cost_per_trade) || 0;
-      const microRate = Number(acc.rows[0]?.micro_cost_per_trade) || miniRate;
-      if (miniRate > 0) {
-        const microPat = '^M(NQ|ES|YM|2K|CL|GC|BT|ET|CD|BP|JY|6E)';
-        commExpr = ` - SUM(CASE WHEN upper(regexp_replace(t.symbol,'^[A-Z_]+:','')) ~ '${microPat}' THEN ${microRate} ELSE ${miniRate} END)`;
-      }
     }
-
-    const result = await pool.query(
-      `SELECT
-         t.account_id,
-         to_char(DATE(${sess}), 'YYYY-MM-DD') AS trade_date,
-         (COALESCE(SUM(t.pnl), 0)${commExpr})::DECIMAL(12,2) AS daily_pnl,
-         COUNT(*)::INT AS trade_count,
-         SUM(CASE WHEN t.pnl > 0 THEN 1 ELSE 0 END)::INT AS wins,
-         SUM(CASE WHEN t.pnl < 0 THEN 1 ELSE 0 END)::INT AS losses
-       FROM trades t
-       JOIN accounts a ON t.account_id = a.id
-       WHERE a.user_id = $1
-         AND DATE(${sess}) BETWEEN $2 AND $3${accountFilter}
-       GROUP BY t.account_id, DATE(${sess})
-       ORDER BY trade_date`,
-      params
-    );
 
     // Merge in "blown" (and other) account events for this month
     const evParams: any[] = [user_id, startDate.toISOString().split('T')[0], endDate.toISOString().split('T')[0]];
     let evAccFilter = '';
     if (account_id) { evParams.push(account_id); evAccFilter = ` AND ae.account_id = $${evParams.length}`; }
     const events = await pool.query(
-      `SELECT ae.account_id, to_char(ae.event_date,'YYYY-MM-DD') AS trade_date, ae.type
+      `SELECT ae.account_id, a.currency, to_char(ae.event_date,'YYYY-MM-DD') AS trade_date, ae.type
        FROM account_events ae JOIN accounts a ON ae.account_id = a.id
        WHERE a.user_id = $1 AND ae.event_date BETWEEN $2 AND $3${evAccFilter}`,
       evParams
     );
 
-    const rows = result.rows;
-    const byDate = new Map(rows.map((r: any) => [r.trade_date, r]));
-    for (const ev of events.rows) {
-      const existing: any = byDate.get(ev.trade_date);
-      if (existing) { existing.blown = ev.type === 'blown'; existing.event = ev.type; }
-      else {
-        const synthetic = { account_id: ev.account_id, trade_date: ev.trade_date, daily_pnl: 0, trade_count: 0, wins: 0, losses: 0, blown: ev.type === 'blown', event: ev.type };
-        rows.push(synthetic); byDate.set(ev.trade_date, synthetic);
-      }
-    }
-
-    res.json({ data: rows });
+    const from = String(params[1]), to = String(params[2]);
+    const dated = report ? groupedTrades(report.dated.filter(row => row.trade_date >= from && row.trade_date <= to),true)
+      .map(row=>({...row,resolved:{gross:row.gross,net:row.net}})) :
+      legacy.filter(row => row.trade_date != null);
+    const unallocated = report ? report.unallocated : legacy.filter(row => row.trade_date == null);
+    // Account events have no attempt binding and cannot establish a breach in a selected attempt.
+    res.json({ data: dailyReports(dated,attempt && report ? [] : events.rows),
+      unallocated: dailyReports(unallocated,[]), dateBasis:report ? 'exchange-close' : 'journal-activity' });
   } catch (error) {
     console.error('Error fetching daily summary:', error);
     res.status(500).json({ error: 'Failed to fetch daily summary' });

@@ -5,8 +5,7 @@ import OptionPicker from './OptionPicker';
 import TradeTeacher from './TradeTeacher';
 import { playbookFor } from '../utils/tradeTeach';
 import { CandlestickChart, X, CheckCircle2, Circle, Star, ImagePlus } from 'lucide-react';
-import { num, signedMoney } from '../utils/format';
-import { pointValue } from '../utils/pointValue';
+import { num, money } from '../utils/format';
 import '../styles/TradeDetail.css';
 
 interface Trade {
@@ -19,6 +18,9 @@ interface Trade {
   exit_price?: number;
   quantity: number;
   pnl?: number;
+  net_pnl?: number|null;
+  net_r?: number|null;
+  currency?: string;
   setup_tag?: string;
   notes?: string;
   tags?: string[];
@@ -108,9 +110,8 @@ export default function TradeDetail({ trade, onClose, onSaved }: TradeDetailProp
   const removeShot = (tf: string) => setShots(prev => { const n = { ...prev }; delete n[tf]; return n; });
 
   // Live R-multiple preview
-  const stop = parseFloat(stopLoss);
-  const risk = !isNaN(stop) ? Math.abs(Number(trade.entry_price) - stop) * Number(trade.quantity) * pointValue(symbol || trade.symbol || '') : 0;
-  const rMultiple = risk > 0 && trade.pnl != null ? Number(trade.pnl) / risk : null;
+  const rMultiple = trade.net_r ?? null; // saved values only, never a draft edit
+
 
   const handleSave = async () => {
     setSaving(true);
@@ -152,7 +153,7 @@ export default function TradeDetail({ trade, onClose, onSaved }: TradeDetailProp
   ];
   const done = checks.filter(c => c.ok).length;
   const nextTip = checks.find(c => !c.ok)?.tip;
-  const pnl = trade.pnl != null ? Number(trade.pnl) : 0;
+  const pnl = trade.net_pnl ?? 0;
   const fmtTime = (s?: string) => s ? new Date(s).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Open';
 
   return (
@@ -162,10 +163,10 @@ export default function TradeDetail({ trade, onClose, onSaved }: TradeDetailProp
           <div className="td-head-main">
             <div className="td-sym">{trade.symbol} <span className="td-qty">× {trade.quantity}</span></div>
             <div className={`td-pnl ${pnl > 0 ? 'positive' : pnl < 0 ? 'negative' : ''}`}>
-              {trade.pnl != null ? signedMoney(pnl, 2) : '—'}
+              {trade.net_pnl != null ? 'Net '+money(pnl,2,trade.currency+' ') : 'Net n/a'}
               {rMultiple !== null && (
-                <span className={`r-badge ${rMultiple >= 0 ? 'positive' : 'negative'}`} title="Journal R uses stored P&L divided by planned price risk to the stop. Fees and slippage are excluded from the denominator.">
-                  {rMultiple >= 0 ? '+' : ''}{rMultiple.toFixed(2)}R · planned price risk
+                <span className={`r-badge ${rMultiple >= 0 ? 'positive' : 'negative'}`} title="Net R uses verified net P&L divided by saved planned price risk. Fees and slippage are excluded from the denominator.">
+                  {rMultiple >= 0 ? '+' : ''}{rMultiple.toFixed(2)}R · net / saved price risk
                 </span>
               )}
             </div>

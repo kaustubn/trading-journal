@@ -1,3 +1,4 @@
+import { alertScope } from './alertScope';
 // Alerts by Telegram and / or app notifications (Web Push). The journal runs on a free Render plan that sleeps, so nothing here runs on a timer: an outside
 // scheduler (GitHub Actions, .github/workflows/alerts-tick.yml) calls authenticated POST /api/alerts/tick every 10 minutes on US
 // weekdays. Each tick sends what is due and records it in alert_log, so a message is never sent twice.
@@ -10,7 +11,8 @@
 //   prop   : prop-account drawdown buffer in danger / breached, or today's loss near the daily limit
 import { getPropStatus } from './propStatus';
 import pool from '../db';
-import { decrypt } from '../utils/crypto';
+import { sendTelegram } from './telegramService';
+export { sendTelegram };
 import { upcoming, headlines, nqFastMove } from '../news/live';
 import { briefsOfDay } from '../news/brief';
 import type { PoolClient } from 'pg';
@@ -32,6 +34,9 @@ export interface AlertUser {
 
 /** One alert to every channel the user has on: Telegram and / or app notifications. Fails only if all fail. */
 export async function deliver(u: AlertUser, title: string, body: string, tag?: string): Promise<void> {
+  const scope=alertScope();
+  if (!scope || u.user_id !== scope.owner || (u.push && !scope.device) ||
+      (u.tg !== false && u.chat && u.chat !== scope.chat)) throw new DeliverySuppressed();
   const tasks: Promise<unknown>[] = [];
   if (u.tg !== false && u.token && u.chat) tasks.push(sendTelegram(u.token, u.chat, body ? `${title}\n${body}` : title));
   if (u.push) tasks.push(pushUser(u.user_id, { title, body, tag }, true).then(count => {
@@ -47,24 +52,6 @@ export async function deliver(u: AlertUser, title: string, body: string, tag?: s
   const delays = failures.map((error: DeliveryRejected) => error.retrySeconds);
   const retryAfter = delays.every(delay => Number.isSafeInteger(delay) && delay > 0) ? Math.max(...delays) : 0;
   throw new DeliveryRejected('Notification delivery failed',retryAfter);
-}
-
-export async function sendTelegram(token: string, chat: string, text: string): Promise<void> {
-  try {
-    const response = await fetch(`${process.env.TELEGRAM_API_BASE || 'https://api.telegram.org'}/bot${token}/sendMessage`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect:'error', signal:AbortSignal.timeout(8000),
-      body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
-    });
-    const receipt = await response.json() as {ok?:boolean; error_code?:number; result?:{message_id?:number; chat?:{id?:number}}; parameters?:{retry_after?:number}} | null;
-    if (response.ok && receipt?.ok === true && Number.isSafeInteger(receipt.result?.message_id)
-        && (receipt.result?.message_id ?? 0) > 0 && String(receipt.result?.chat?.id) === chat) return;
-    if (receipt?.ok === false && receipt.error_code === response.status && [400,401,403,404,429].includes(response.status)) {
-      throw new DeliveryRejected('Telegram refused the notification', response.status === 429 ? (receipt.parameters?.retry_after ?? 60) : 0);
-    }
-  } catch (error) {
-    if (error instanceof DeliveryRejected) throw error;
-  }
-  throw new PushDeliveryUnconfirmed();
 }
 
 type Category = 'news' | 'headlines' | 'bigmove' | 'brief' | 'rules' | 'prop' | 'test';
@@ -90,7 +77,9 @@ export async function deliverScheduled(u: AlertUser, category: Category, now: nu
     if (category !== 'test' && category !== 'rules' && category !== 'prop' && isQuiet(now,quietWindow(settings))) throw new DeliverySuppressed();
     if (u.account_id != null && !(await db.query('SELECT 1 FROM accounts WHERE user_id=$1 AND id=$2 FOR SHARE',[u.user_id,u.account_id])).rowCount)
       throw new DeliverySuppressed();
-    const tg = !!(u.tg && settings.enabled && settings.telegram_chat === u.chat && settings.telegram_token && decrypt(settings.telegram_token) === u.token);
+    const scope=alertScope();
+    const tg=!!(u.tg && scope && scope.owner===u.user_id && scope.chat===u.chat && settings.enabled &&
+      settings.telegram_chat===u.chat && u.token && process.env.ALERT_TELEGRAM_BOT_TOKEN===u.token);
     const push = !!(u.push && settings.push_enabled);
     if (!tg && !push) throw new DeliverySuppressed();
     transportStarted = true;
@@ -108,13 +97,16 @@ export async function deliverScheduled(u: AlertUser, category: Category, now: nu
 const fmt = (n: number | null | undefined, d = 2) => (n == null ? '–' : n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }));
 const sgn = (n: number | null | undefined, d = 2) => (n == null ? '–' : `${n >= 0 ? '+' : ''}${fmt(n, d)}`);
 
-export async function loadUsers(): Promise<AlertUser[]> {
-  const r = await pool.query(`SELECT s.*, EXISTS (SELECT 1 FROM push_subs p WHERE p.user_id = s.user_id) AS has_push FROM alert_settings s
-    WHERE ((s.enabled = true AND s.telegram_token IS NOT NULL AND s.telegram_chat IS NOT NULL) OR s.push_enabled = true)
-      AND (s.account_id IS NULL OR EXISTS (SELECT FROM accounts a WHERE a.id=s.account_id AND a.user_id=s.user_id))`);
+export async function loadUsers(owner?:number): Promise<AlertUser[]> {
+  const scope=alertScope();
+  const r = await pool.query(`SELECT s.user_id,s.enabled,s.telegram_chat,s.account_id,s.news,s.earnings,s.rules,s.prop,s.brief,
+    s.lead_min,s.push_enabled,s.headlines,s.bigmove,s.bigmove_pct,s.quiet_on,s.quiet_from,s.quiet_to,s.quiet_tz, EXISTS (SELECT 1 FROM push_subs p WHERE p.user_id = s.user_id) AS has_push FROM alert_settings s
+    WHERE ($1::int IS NULL OR s.user_id=$1) AND ((s.enabled = true AND s.telegram_chat IS NOT NULL) OR s.push_enabled = true)
+      AND (s.account_id IS NULL OR EXISTS (SELECT FROM accounts a WHERE a.id=s.account_id AND a.user_id=s.user_id))`,[owner ?? null]);
   return r.rows.map(x => {
-    const tg = !!(x.enabled && x.telegram_token && x.telegram_chat);
-    return { user_id: x.user_id, token: tg ? String(decrypt(x.telegram_token) ?? '') : '', chat: tg ? x.telegram_chat : '', account_id: x.account_id,
+    const tg = !!(scope && scope.owner===x.user_id && scope.chat && x.telegram_chat===scope.chat &&
+      x.enabled && process.env.ALERT_TELEGRAM_BOT_TOKEN);
+    return { user_id: x.user_id, token: tg ? process.env.ALERT_TELEGRAM_BOT_TOKEN! : '', chat: tg ? x.telegram_chat : '', account_id: x.account_id,
       news: x.news, earnings: x.earnings, rules: x.rules, prop: x.prop, brief: x.brief, lead_min: Math.max(10, Number(x.lead_min) || 15),   // checks run every 10 min: a shorter lead could miss a release
       tg, push: !!(x.push_enabled && x.has_push), headlines: x.headlines !== false, bigmove: x.bigmove !== false, bigmove_pct: Number(x.bigmove_pct) || 0.6,
       quiet: x.quiet_on === false ? null : { from: String(x.quiet_from ?? '22:00').trim(), to: String(x.quiet_to ?? '05:00').trim(), tz: x.quiet_tz || 'BC' } };
@@ -126,6 +118,16 @@ export async function sendPropAlerts(u: AlertUser, now: number, sink?: typeof de
   const p = await getPropStatus(u.account_id,u.user_id,undefined,new Date(now));
   if (!p) return [];
   const sent: string[] = [];
+  if (p.lucid && !p.currentRuleApplicable) {
+    // An unavailable Lucid panel cannot fall through to a different warning basis.
+    if (!p.lucid.day || !p.attemptId) return [];
+    for (const warning of p.lucid.warnings) {
+      const key=['lucid',u.account_id,p.attemptId,warning.kind,p.lucid.day,warning.text].join(':');
+      const text= p.configuredRisk.label+' LucidFlex journal · '+warning.text;
+      if (await once(u.user_id,key,()=>sink?sink(u,text,'',key):deliverScheduled(u,'prop',now,text,'',key))) sent.push(key);
+    }
+    return sent;
+  }
   if (!p.ruleVersion || !p.currentRuleApplicable || !p.attemptId) {
     const risk=p.configuredRisk;
     if (risk?.day) {
@@ -143,7 +145,7 @@ export async function sendPropAlerts(u: AlertUser, now: number, sink?: typeof de
   }
   const prefix = ['standing',u.account_id,p.attemptId,p.ruleVersion].join(':');
   const notices: [string,string][] = [];
-  if (p.drawdownState === 'confirmed_breach' && p.historicalBreachDay)
+  if (p.drawdownState === 'confirmed_breach' && p.historicalBreachDay && p.historicalBreachDay===p.firmToday)
     notices.push([prefix+':floor:'+p.historicalBreachDay,'Confirmed drawdown breach on '+p.historicalBreachDay+'.']);
   if (p.currentRuleApplicable && p.dailyState === 'confirmed_breach' && p.firmToday)
     notices.push([prefix+':daily:'+p.firmToday,'Confirmed daily loss limit breach on '+p.firmToday+'.']);
@@ -229,7 +231,7 @@ export async function tickUser(u: AlertUser, now = Date.now(), sink?: typeof del
   });
   if (u.headlines && !quiet) await runCategory(async () => {
     // newest first, one per topic per 3 hours (several stories about the same event = one alert), at most 2 a tick
-    const h = (await headlines()).list.filter(x => x.score >= IMPORTANT && x.pub >= now - 40 * 60000 && x.pub <= now + 60000);
+    const h = (await headlines()).list.filter(x => x.score >= IMPORTANT && x.pub >= Math.max(now - 40 * 60000, alertScope()?.start ?? now) && x.pub <= now + 60000);
     const seen = new Set<string>(); let n = 0;
     for (const x of h) {
       const topic = headlineTopic(x.title);
@@ -241,7 +243,7 @@ export async function tickUser(u: AlertUser, now = Date.now(), sink?: typeof del
   });
   if (u.bigmove && !quiet && weekday) await runCategory(async () => {
     const m = await nqFastMove().catch(() => null);
-    if (m && Math.abs(m.pct) >= (u.bigmove_pct ?? 0.6)) {
+    if (m && now - 15 * 60000 >= (alertScope()?.start ?? now) && Math.abs(m.pct) >= (u.bigmove_pct ?? 0.6)) {
       const [hh, mm] = ny.time.split(':').map(Number);
       const key = `move:${ny.date}:${Math.floor((hh * 60 + mm) / 30)}`;
       const top = (await headlines().catch(() => null))?.list.find(x => x.score >= IMPORTANT && x.pub >= now - 3 * 3600000);
@@ -282,7 +284,16 @@ export async function tickAll(now = Date.now()): Promise<{ users: number; sent: 
 
 async function tickUsers(now: number) {
   if (now < noUsersUntil) return { users: 0, sent: 0, errors: [], skipped: 'no alert users (checked within the hour)' };
-  const users = await loadUsers();
+  const scope=alertScope();
+  if (!scope) {
+    // An empty scheduler remains a successful no-op. Never fan out without a binding.
+    const active = await pool.query('SELECT 1 FROM alert_settings WHERE enabled OR push_enabled LIMIT 1');
+    return {users:0,sent:0,errors:active.rows.length ? ['Recipient unavailable'] : [],skipped:'Missing recipient binding'};
+  }
+  if (now < scope.start) return {users:0,sent:0,errors:[],skipped:'Before activation'};
+  const users = (await loadUsers(scope.owner)).map(u=>({...u,
+    tg:!!u.tg && u.chat===scope.chat, push:!!u.push && !!scope.device
+  })).filter(u=>u.user_id===scope.owner && (u.tg || u.push));
   if (!users.length) { noUsersUntil = now + 3600000; return { users: 0, sent: 0, errors: [] }; }
   let sent = 0; const errors: string[] = [];
   for (const u of users) {

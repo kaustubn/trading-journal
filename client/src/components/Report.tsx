@@ -56,7 +56,7 @@ export default function Report({ token, account_id, from, to, label, attempt }: 
       </div>
 
       <div className="rep-kpis">
-        <div className="rep-kpi"><div className="rk-l">Net P&L</div><div className={`rk-v ${num(ov.netAfterCharges) >= 0 ? 'positive' : 'negative'}`}>{money(ov.netAfterCharges, 0)}</div></div>
+        <div className="rep-kpi"><div className="rk-l">Net P&L</div><div className={`rk-v ${!ov.netAfterCharges ? '' : Number(ov.netAfterCharges) > 0 ? 'positive' : 'negative'}`}>{ov.netAfterCharges==null?'n/a':money(ov.netAfterCharges,2,ov.currency+' ')}</div></div>
         <div className="rep-kpi"><div className="rk-l">Trades</div><div className="rk-v">{num(ov.totalTrades).toLocaleString()}</div></div>
         <div className="rep-kpi"><div className="rk-l">Win rate</div><div className="rk-v">{num(ov.winRate).toFixed(0)}%</div></div>
         <div className="rep-kpi"><div className="rk-l">Profit factor</div><div className="rk-v">{profitFactorDisplay(ov).text}</div></div>

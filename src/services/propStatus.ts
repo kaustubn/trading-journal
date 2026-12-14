@@ -1,4 +1,4 @@
-import { configuredRisk } from './configuredRisk';
+import { configuredRisk, lucidMonitor } from './configuredRisk';
 import { partialRealizations } from '../shared/partialAttribution';
 import { attemptAt, executionDay, verifiedAttemptWindows, type AttemptBoundary } from '../shared/executionAttribution';
 import pool from '../db';
@@ -110,7 +110,9 @@ export async function getPropStatus(accountId: number, ownerId: number, attempt?
   const standing = evaluatePropStanding(rows,firmToday,exactCents(a.prop_starting_balance),usableRule,asOf.toISOString(),currentTermsMatch);
   // A missing/ambiguous attempt returns no trade rows. Distinguish that from a genuinely empty attempt.
   if (!scoped) Object.assign(standing,{grossPnl:null,netPnl:null,todayPnl:null,equity:null});
-  return {configuredRisk:configuredRisk(a,configuredRows,asOf),configured:a.prop_starting_balance !== null,...standing,tradeCount:includedTrades.size,accountId,attemptId:a.attempt_id,firmToday,
+  const active=a.windows.filter((w:AttemptBoundary)=>w.status==='active');
+  const lucid=lucidMonitor(a,configuredRows,asOf,active.length===1 && active[0].id===a.attempt_id);
+  return {lucid,configuredRisk:configuredRisk(a,configuredRows,asOf),configured:a.prop_starting_balance !== null,...standing,tradeCount:includedTrades.size,accountId,attemptId:a.attempt_id,firmToday,
     currency:a.currency,asOf:asOf.toISOString(),ruleVersion:rule?.version ?? null,ruleSource:rule?.source ?? null,
     evidenceThrough:rule?.completeThrough ?? null,
     startingBalance:a.prop_starting_balance,target:a.prop_profit_target,maxDrawdown:a.prop_max_drawdown,

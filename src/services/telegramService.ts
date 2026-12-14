@@ -1,4 +1,27 @@
-import axios from 'axios';
+import { DeliverySuppressed, DeliveryRejected } from './alertDelivery';
+import { PushDeliveryUnconfirmed } from './pushDestination';
+
+export async function sendTelegram(token: string, chat: string, text: string): Promise<void> {
+  if (!chat || !/^[1-9]\d{0,15}$/.test(chat) || !Number.isSafeInteger(Number(chat)) ||
+      chat !== process.env.ALERT_TELEGRAM_CHAT_ID || !token || token !== process.env.ALERT_TELEGRAM_BOT_TOKEN) throw new DeliverySuppressed();
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect:'error', signal:AbortSignal.timeout(8000),
+      body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
+    });
+    const receipt = await response.json() as {ok?:boolean; error_code?:number; result?:{message_id?:number; chat?:{id?:number}}; parameters?:{retry_after?:number}} | null;
+    if (response.ok && receipt?.ok === true && Number.isSafeInteger(receipt.result?.message_id)
+        && (receipt.result?.message_id ?? 0) > 0 && String(receipt.result?.chat?.id) === chat) return;
+    if (receipt?.ok === false && receipt.error_code === response.status && [400,401,403,404,429].includes(response.status)) {
+      throw new DeliveryRejected('Telegram refused the notification', response.status === 429 ? (receipt.parameters?.retry_after ?? 60) : 0);
+    }
+  } catch (error) {
+    if (error instanceof DeliveryRejected) throw error;
+  }
+  throw new PushDeliveryUnconfirmed();
+}
+
+
 
 export class TelegramService {
   static async sendTradeNotification(botToken: string, chatId: string, trade: {
@@ -78,17 +101,6 @@ Win Rate: ${summary.winRate.toFixed(2)}%
   }
 
   private static async sendMessage(botToken: string, chatId: string, message: string) {
-    try {
-      await axios.post(
-        `https://api.telegram.org/bot${botToken}/sendMessage`,
-        {
-          chat_id: chatId,
-          text: message,
-          parse_mode: 'HTML',
-        }
-      );
-    } catch (error) {
-      console.error('Telegram webhook error:', error);
-    }
+    await sendTelegram(botToken, chatId, message);
   }
 }

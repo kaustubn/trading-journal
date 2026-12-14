@@ -78,8 +78,8 @@ export const FIRMS: Firm[] = [
     discount: { code: 'DGT', off: '50% off', verified: 'Jun 10 2026', source: 'https://saveonpropfirms.com/prop-firms/lucid-trading' },
     sizes: {
       '25K': {
-        available: true, profitTarget: '$1,250', maxDrawdown: '$1,000 (EOD trailing)', contracts: '~2 minis / 20 micros',
-        dailyLoss: 'None on 25K', consistency: 'Flex: none funded · Pro: 40% · Direct: 20%', minDays: 'Low', split: '90/10', cost: 'One-time eval, no monthly',
+        available: true, profitTarget: '$1,250', maxDrawdown: '$1,000 (EOD trailing)', contracts: '2 minis / 20 micros',
+        dailyLoss: 'Optional. Check your purchase terms', consistency: 'Flex evaluation 40% or 50% with add-on', minDays: 'Low', split: '90/10', cost: 'One-time eval, no monthly',
         payoutMin: '$500', payoutCap: 'On-demand (no hard cap like Apex)', payoutCount: 'Unlimited on-demand once eligible', daysBetween: 'On-demand', firstPayout: 'Flex: 5 profit days + net positive for the cycle',
         note: '25K has NO daily loss limit — a bad session won\'t auto-fail you.',
       },
@@ -89,7 +89,7 @@ export const FIRMS: Firm[] = [
         payoutMin: '$500', payoutCap: 'On-demand', payoutCount: 'Unlimited on-demand once eligible', daysBetween: 'On-demand (~15 min processing)', firstPayout: 'Flex: 5 profit days + net positive',
       },
     },
-    pros: ['Payouts in ~15 min, on-demand', '90/10 from the first dollar', 'LucidFlex funded has NO consistency rule', '25K has no daily loss limit'],
+    pros: ['Payouts in ~15 min, on-demand', '90/10 from the first dollar', 'LucidFlex funded has NO consistency rule', 'Optional daily loss limit on Flex'],
     cons: ['LucidDirect variant = strict 20% consistency', 'Newer firm', '50K has a daily loss limit'],
   },
   {
@@ -249,7 +249,7 @@ export const ACCOUNT_TYPES: Record<string, AccountVariant[]> = {
     { name: 'Lightning', path: 'Instant', difficulty: 'Easy', pass: 'No test — funded now', payout: 'Daily per goal ($2–2.5k cap)', note: 'Instant · earn $3k goal for 1st payout · consistency 20%→25%→30%' },
   ],
   lucid: [
-    { name: 'LucidFlex', path: 'Eval', difficulty: 'Easy', pass: '5 profit days · 50% consistency in eval', payout: 'On-demand ~15 min', note: 'NO consistency rule once funded — most flexible · no daily loss' },
+    { name: 'LucidFlex', path: 'Eval', difficulty: 'Easy', pass: 'Evaluation target plus 40% consistency (50% with add-on)', payout: 'On-demand ~15 min', note: 'NO consistency rule once funded — most flexible · no daily loss' },
     { name: 'LucidPro', path: 'Eval', difficulty: 'Medium', pass: 'Hit target · min 3 days', payout: 'On-demand (cycle)', note: '40% consistency at payout' },
     { name: 'LucidDirect', path: 'Instant', difficulty: 'Hard', pass: 'No test — funded now', payout: 'On-demand after 5 days', note: 'Instant, but strict 20% consistency + payout caps' },
   ],

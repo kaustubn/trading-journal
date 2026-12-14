@@ -31,6 +31,20 @@ export const sideOf = (t: any): string => {
   };
 
 type Row = Readonly<Record<string, any>>;
+// Group repeated fields for compression on the paged table only. Row arrays
+// remain valid during a rolling upgrade. No amount is recalculated here.
+export type TradeColumns = Record<string, unknown[]>;
+export function packTradePage(rows: Row[]): TradeColumns {
+  return Object.fromEntries(Object.keys(rows[0] ?? {}).map(key => [key, rows.map(row => row[key])]));
+}
+export function unpackTradePage(data: TradeColumns | Row[]): Row[] {
+  if (Array.isArray(data)) return data;
+  const columns = Object.entries(data);
+  const count = data.id?.length ?? 0;
+  if (columns.some(([,values]) => values.length !== count)) throw new Error('Incomplete trade page');
+  return Array.from({length: count}, (_,i) => Object.fromEntries(columns.map(([key,values]) => [key,values[i]])));
+}
+
 export function orderedTradeLogRows(rows: readonly Row[], q: string, f: Record<string,string>, key: SortKey, dir: number, locale?: string) {
   const needle = q.trim().toLowerCase();
   const filtered = needle || Object.values(f).some(Boolean) ? rows.filter(t => {

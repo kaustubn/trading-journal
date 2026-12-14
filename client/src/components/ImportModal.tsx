@@ -32,6 +32,7 @@ export default function ImportModal({ isOpen, onClose, onImported, token, accoun
   const [result, setResult] = useState<any>(null);
   const [check, setCheck] = useState<any>(null); // preview report shown before anything is saved
 
+  const amount = (v: number | null, c: string | null) => v == null || !c ? 'n/a' : money(v, 2, c + ' ');
   const rowCount = csv.trim() ? csv.trim().split(/\r?\n/).length : 0;
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -67,7 +68,7 @@ export default function ImportModal({ isOpen, onClose, onImported, token, accoun
     setError(''); setLoading(true); setResult(null);
     try {
       const res = await axios.post('/api/import/csv',
-        { account_id: accountId, csv: text, preview: previewOnly },
+        { account_id: accountId, csv: text, preview: previewOnly, previewToken: previewOnly ? undefined : check?.previewToken },
         { headers: { Authorization: `Bearer ${token}` } });
       if (previewOnly) { setCheck(res.data); return; }
       setCheck(null);
@@ -164,9 +165,9 @@ export default function ImportModal({ isOpen, onClose, onImported, token, accoun
               <div style={{ color: 'var(--text-dim)', fontSize: 13, marginTop: 6, lineHeight: 1.6 }}>
                 {check.trades} trades found{check.mode === 'orderbook-aggregated' ? ` (built from ${check.executedFills} fills, ${check.ignoredRows} cancelled/rejected rows ignored)` : ''}
                 {' '}· {check.duplicates} already in this account{check.skippedRows ? ` · ${check.skippedRows} blank rows` : ''}<br />
-                P&L of the new trades: <b>{money(check.pnlNew, 2)}</b> (whole file {money(check.pnlFile, 2)}) — compare with your broker's statement.<br />
+                Gross of new trades <b>{amount(check.pnlNew, check.fileValuation.currency)}</b> · Net <b>{amount(check.newValuation.net_pnl, check.fileValuation.currency)}</b> (whole file net {amount(check.fileValuation.net_pnl, check.fileValuation.currency)}) — compare with your broker's statement.<br />
                 {check.firstTrade && <>Dates: {new Date(check.firstTrade).toLocaleString()} → {new Date(check.lastTrade).toLocaleString()} (times are stored as in the file; account clock: {check.accountTimezone || 'not set'})<br /></>}
-                {check.commissions && <>Commissions in the file: {money(check.commissions.total, 2)} over {check.commissions.trades} trades<br /></>}
+                {check.commissions && <>Commissions in the file: {amount(check.commissions.total, check.fileValuation.currency)} over {check.commissions.trades} trades<br /></>}
                 Symbols: {check.symbols.join(', ')}
               </div>
               {check.warnings?.length > 0 && (
@@ -198,7 +199,7 @@ export default function ImportModal({ isOpen, onClose, onImported, token, accoun
                   <div style={{ fontSize: 22, fontWeight: 700, color: 'var(--success)', display: 'flex', alignItems: 'center', gap: 8 }}><CheckCircle2 /> {result.inserted} trades imported</div>
                   <div style={{ color: 'var(--text-dim)', fontSize: 13, marginTop: 6 }}>
                     {result.mode === 'orderbook-aggregated'
-                      ? `Built from ${result.executedFills} executed fills · ${result.ignoredRows} rejected/cancelled ignored · total P&L ${money(result.totalPnl, 2)}`
+                      ? `Built from ${result.executedFills} executed fills · ${result.ignoredRows} rejected/cancelled ignored · total net ${amount(result.fileValuation.net_pnl, result.fileValuation.currency)}`
                       : `${result.skipped} skipped (duplicates/blank) · ${result.totalRows} rows read`}
                   </div>
                   {result.errors?.length > 0 && (

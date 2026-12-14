@@ -53,6 +53,9 @@ const exchangeClock = new Intl.DateTimeFormat('en-US', {
 });
 
 const expiry2026: Record<string,number> = {
+  // CME Equity Index Roll Dates (checked Dec 14, 2026): March contract trades across the December roll.
+  // This only permits confirmed 2026 sessions. It does not expand the trading calendar to 2027.
+  H2027: Date.parse('2027-03-19T13:30:00Z'),
   H2026: Date.parse('2026-03-20T13:30:00Z'), M2026: Date.parse('2026-06-18T13:30:00Z'),
   U2026: Date.parse('2026-09-18T13:30:00Z'), Z2026: Date.parse('2026-12-18T14:30:00Z')
 };

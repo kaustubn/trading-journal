@@ -29,7 +29,7 @@ async function main() {
   const acct=(await pool.query("INSERT INTO accounts(user_id,account_name,account_number,broker,timezone,prop_starting_balance,prop_max_drawdown,prop_dd_type,prop_daily_loss_limit,cost_per_trade) VALUES($1,'Fixture','sim','manual','UTC',1000,100,'static',100,6) RETURNING id",[a])).rows[0].id;
   const app=express(); app.use(express.json());
   app.use('/api/alerts', require('../dist/api/alerts').default);
-  for (const route of ['accounts','trades','overview','breakdown','coach']) app.use('/api',verifyToken,require('../dist/api/'+route).default);
+  for (const route of ['accounts','trades','overview','breakdown','coach','import']) app.use('/api',verifyToken,require('../dist/api/'+route).default);
   app.use('/api/strategies',verifyToken,require('../dist/api/strategies').default);
   app.use('/api/analytics',verifyToken,require('../dist/api/analytics').default);
   const server=app.listen(0,'127.0.0.1'); await new Promise(r=>server.once('listening',r));
@@ -52,6 +52,9 @@ async function main() {
     // Represent a pre-existing device even when registration in an earlier build was disabled.
     await pool.query('INSERT INTO push_subs(user_id,endpoint,p256dh,auth,label) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',[a,device.endpoint,device.keys.p256dh,device.keys.auth,'fixture']);
     await pool.query('INSERT INTO alert_settings(user_id,account_id,push_enabled,news,earnings,rules,prop,brief,headlines,bigmove,quiet_on) VALUES($1,$2,true,true,false,false,false,false,false,false,false) ON CONFLICT(user_id) DO UPDATE SET account_id=$2,push_enabled=true,news=true,earnings=false,rules=false,prop=false,brief=false,headlines=false,bigmove=false,quiet_on=false',[a,acct]);
+    process.env.ALERT_OWNER_ID=String(a);
+    process.env.ALERT_PUSH_DEVICE_ID=String((await pool.query('SELECT id FROM push_subs WHERE user_id=$1',[a])).rows[0].id);
+    process.env.ALERT_NOT_BEFORE='2026-01-01T00:00:00Z';
     await check('scheduler rejects user token',async()=>assert.equal((await api('POST','/api/alerts/tick',a)).status,401));
     await check('configured device receives scheduled synthetic alert',async()=>{assert.equal((await api('POST','/api/alerts/tick',process.env.ALERT_SCHEDULER_TOKEN)).status,204);assert.equal(sent.length,1);});
     await check('second tick does not send twice',async()=>{assert.equal((await api('POST','/api/alerts/tick',process.env.ALERT_SCHEDULER_TOKEN)).status,204);assert.equal(sent.length,1);});
@@ -107,6 +110,7 @@ async function main() {
       await check('configured '+(preset||'custom')+' warning without firm attestation',async()=>{
         await pool.query('UPDATE accounts SET prop_preset=$2,prop_dd_type=$3 WHERE id=$1',[id,preset,preset?'eod':'static']);
         const p=await statusAt();assert.equal(p.ruleVersion,null);
+        assert.equal(p.lucid,null,'A custom USD 1,000 account must not show the LucidFlex 25K monitor');
         assert.equal(p.configuredRisk.dailyHeadroom,0);assert.equal(p.configuredRisk.label,'Based on your configured rules — unverified.');
         const calls=[];const selected={...(await engine.loadUsers()).find(v=>v.user_id===a),account_id:id,prop:true};
         // The durable event key intentionally deduplicates a renamed preset, so isolate each fixture assertion.
@@ -178,6 +182,7 @@ async function main() {
         assert.deepEqual([result.today,result.complete],[null,false]);
       });
     } finally {rules.resolvePropRule=originalBinding;}
+    await require('./missionOnePostgres.cjs')({pool,api,a,b,acct,device,sent,check});
   } finally {
     push.sendToDevice=originalSend;news.upcoming=originalNews;
     server.closeAllConnections();await new Promise(resolve=>server.close(resolve));

@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { pointValue } from '../utils/pointValue';
+import { journalR } from '../shared/financialEngine';
 import pool from '../db';
 import { executionReport, executionStatistics, groupedTrades } from '../services/executionReports';
 import { reportMoney } from '../shared/dailyReports';
@@ -61,10 +61,8 @@ router.get('/overview/:account_id', async (req: Request, res: Response) => {
       if (pnl > 0) { wins++; winningCents += row.net!; if (pnl > largestWin) largestWin = pnl; }
       else if (pnl < 0) { losses++; losingCents -= row.net!; if (pnl < largestLoss) largestLoss = pnl; }
 
-      if (row.stop_loss != null && row.entry_price != null && row.quantity && row.currency === 'USD' && row.delivery_contract) {
-        const risk = Math.abs(Number(row.entry_price) - Number(row.stop_loss)) * Number(row.quantity) * pointValue(row.symbol || '');
-        if (risk > 0) { rSum += pnl / risk; rCount++; }
-      }
+      const r = journalR({...row,side:row.verifiedSide},pnl);
+      if (r !== null) { rSum+=r; rCount++; }
     }
 
     const grossProfit=reportMoney(winningCents,0)!,grossLoss=reportMoney(losingCents,0)!;
