@@ -16,7 +16,9 @@ async function keys() {
   const r = await pool.query(`SELECT value FROM app_kv WHERE key = 'vapid'`);
   if (r.rows[0]) {
     const v = JSON.parse(r.rows[0].value);
-    vapid = { publicKey: v.publicKey, privateKey: String(decrypt(v.privateKey)) };
+    const privateKey = decrypt(v.privateKey);
+    if (!privateKey) throw new Error('Missing VAPID key');
+    vapid = { publicKey: v.publicKey, privateKey };
   } else {
     const k = webpush.generateVAPIDKeys();
     await pool.query(`INSERT INTO app_kv (key, value) VALUES ('vapid', $1) ON CONFLICT (key) DO NOTHING`,

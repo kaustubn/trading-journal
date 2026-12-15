@@ -13,10 +13,12 @@ test('an explicit database is required and remote certificates are always verifi
   assert.equal(remote.database,'journal');
   assert.equal(connectionConfig('postgresql://u:p@127.0.0.1:2345/demo').port,2345);
 });
-test('encrypted-field format preserves legacy plaintext and rejects corrupt envelopes', () => {
+test('encrypted fields require explicit legacy detection and reject corrupt envelopes', () => {
   const stored=encrypt('synthetic fixture');
   assert.match(String(stored),/^enc:v1:/);
   assert.equal(decrypt(stored),'synthetic fixture');
-  assert.equal(decrypt('legacy fixture'),'legacy fixture');
+  assert.throws(() => decrypt('legacy fixture'), /Unrecognized credential format/);
+  assert.equal(decrypt('legacy fixture', value => value === 'legacy fixture'), 'legacy fixture');
+  assert.throws(() => decrypt('other fixture', value => value === 'legacy fixture'));
   assert.throws(()=>decrypt('enc:v1:invalid'));
 });

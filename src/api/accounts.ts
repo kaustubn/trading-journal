@@ -50,6 +50,10 @@ router.post('/accounts', async (req: Request, res: Response) => {
   try {
     const { broker, account_number, account_name, api_key, api_secret, access_token, account_type, currency } = req.body;
     const user_id = req.userId;
+    const fields = [api_key, api_secret, access_token];
+    if (fields.some(value => value != null && typeof value !== 'string')) {
+      return res.status(400).json({ error: 'Credential fields must be strings' });
+    }
     const webhookToken = crypto.randomBytes(24).toString('hex');
     const type = ['paper', 'simulation', 'live'].includes(account_type) ? account_type : 'live';
     const cur = ['INR', 'USD'].includes(currency) ? currency : 'INR';
@@ -84,11 +88,17 @@ router.post('/accounts', async (req: Request, res: Response) => {
       );
 
       // Store credentials (only if provided — webhook/manual accounts need none)
-      if (api_key || api_secret || access_token) {
+      if (fields.some(Boolean)) {
+        const encrypted = fields.map(value => {
+          if (!value) return null;
+          const stored = encrypt(value);
+          if (!stored || !/^enc:v[12]:/.test(stored)) throw new Error('Credential encryption failed');
+          return stored;
+        });
         await client.query(
           `INSERT INTO broker_credentials (account_id, api_key, api_secret, access_token)
            VALUES ($1, $2, $3, $4)`,
-          [account.id, encrypt(api_key) || null, encrypt(api_secret) || null, encrypt(access_token) || null]
+          [account.id, ...encrypted]
         );
       }
 
@@ -102,7 +112,7 @@ router.post('/accounts', async (req: Request, res: Response) => {
       client.release();
     }
   } catch (error) {
-    console.error('Error creating account:', error);
+    console.error('Account creation failed');
     res.status(500).json({ error: 'Failed to create account' });
   }
 });
