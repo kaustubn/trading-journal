@@ -9,11 +9,22 @@ export default function DisciplineCard({ token, accountId, refreshKey = 0, onNav
   const [d, setD] = useState<any>(null);
   const [err, setErr] = useState('');
   useEffect(() => {
-    axios.get(`/api/habits/score/${accountId}`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(r => { setD(r.data); setErr(''); }).catch(e => setErr(e?.response?.data?.error || 'Could not load the discipline score.'));
+    const controller = new AbortController();
+    setD(null);
+    setErr('');
+    axios.get('/api/habits/score/' + accountId, { headers: { Authorization: 'Bearer ' + token }, signal: controller.signal })
+      .then(r => { if (!controller.signal.aborted) setD(r.data); })
+      .catch(() => { if (!controller.signal.aborted) setErr('Could not load the discipline score.'); });
+    return () => controller.abort();
   }, [token, accountId, refreshKey]);
   if (err) return <div className="hb-card"><div className="hb-msg err">{err}</div></div>;
   if (!d) return <div className="hb-card"><div className="hb-dim">Loading discipline score…</div></div>;
+  if (d.unavailable) return <div className="hb-card">
+    <strong>Discipline score unavailable</strong>
+    <p className="hb-dim">{d.unavailable === 'account_clock'
+      ? 'Check the account time zone under Settings before scoring trading days.'
+      : 'Some closed trades are missing confirmed results. Check the trade log.'}</p>
+  </div>;
   const lvl = d.level;
   const pct = lvl.next ? Math.round(100 * (d.xp - lvl.floor) / (lvl.next - lvl.floor)) : 100;
   const scoreCls = d.score == null ? '' : d.score >= 75 ? 'hb-up' : d.score >= 50 ? 'hb-warn' : 'hb-down';

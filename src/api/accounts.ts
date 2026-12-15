@@ -1,8 +1,11 @@
+import profiles from './profiles';
+import { accountKinds } from '../shared/riskProfile';
 import { executionReport, executionStatistics } from '../services/executionReports';
 import {getPropStatus} from '../services/propStatus';
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import pool from '../db';
+import { replaceCredentials } from '../services/replaceCredentials';
 import { encrypt } from '../utils/crypto';
 import { getPlan, FREE_MAX_ACCOUNTS } from '../middleware/plan';
 import { bufferLevel, DdType } from '../shared/propRules';
@@ -23,6 +26,7 @@ function validDay(day: unknown): day is string {
 }
 
 const router = Router();
+router.use(profiles);
 
 // Get all accounts for user
 router.get('/accounts', async (req: Request, res: Response) => {
@@ -31,8 +35,8 @@ router.get('/accounts', async (req: Request, res: Response) => {
 
     // Never send credential secrets to the client — expose only whether creds exist
     const result = await pool.query(
-      `SELECT a.*, (bc.api_key IS NOT NULL) AS has_credentials FROM accounts a
-       LEFT JOIN broker_credentials bc ON a.id = bc.account_id
+      `SELECT a.*, EXISTS (SELECT 1 FROM broker_credentials bc WHERE bc.account_id=a.id) AS has_credentials
+       FROM accounts a
        WHERE a.user_id = $1
        ORDER BY a.created_at DESC`,
       [user_id]
@@ -55,8 +59,9 @@ router.post('/accounts', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Credential fields must be strings' });
     }
     const webhookToken = crypto.randomBytes(24).toString('hex');
-    const type = ['paper', 'simulation', 'live'].includes(account_type) ? account_type : 'live';
-    const cur = ['INR', 'USD'].includes(currency) ? currency : 'INR';
+    const type = [...accountKinds, 'simulation', 'live'].includes(account_type) ? account_type : 'live';
+    const cur = currency == null ? null : currency;
+    if (cur!==null && (typeof cur!=='string' || !/^[A-Z]{3}$/.test(cur))) return res.status(400).json({error:'Use a three-letter currency code'});
 
     // Free tier: cap number of accounts
     const plan = await getPlan(user_id);
@@ -114,6 +119,19 @@ router.post('/accounts', async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Account creation failed');
     res.status(500).json({ error: 'Failed to create account' });
+  }
+});
+
+router.patch('/accounts/:id/credentials', async (req: Request, res: Response) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    if (typeof req.params.id !== 'string') return res.status(400).json({ error: 'Invalid account' });
+    const code = await replaceCredentials(pool, req.userId, req.params.id, req.get('Idempotency-Key'), req.body);
+    if (code === 200) return res.json({ success: true });
+    return res.status(code).json({ error: code === 409 ? 'Request already applied' :
+      code === 400 ? 'Invalid replacement' : 'Account unavailable' });
+  } catch {
+    return res.status(500).json({ error: 'Could not confirm replacement' });
   }
 });
 
@@ -217,15 +235,21 @@ router.put('/accounts/:id/day-boundary', async (req: Request, res: Response) => 
   }
 });
 
-// Change an account's currency (INR/USD)
+// Allow initial assignment. Never relabel a profile or closing balance in a different currency.
 router.put('/accounts/:id/currency', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const user_id = req.userId;
-    const cur = ['INR', 'USD'].includes(req.body.currency) ? req.body.currency : 'INR';
+    const cur = req.body.currency;
+    if (typeof cur!=='string' || !/^[A-Z]{3}$/.test(cur)) return res.status(400).json({error:'Use a three-letter currency code'});
     const own = await pool.query('SELECT id FROM accounts WHERE id = $1 AND user_id = $2', [id, user_id]);
     if (own.rows.length === 0) return res.status(403).json({ error: 'Account not found' });
-    await pool.query('UPDATE accounts SET currency = $1 WHERE id = $2', [cur, id]);
+    const changed=await pool.query(
+      `UPDATE accounts SET currency=$1 WHERE id=$2 AND user_id=$3 AND (currency IS NULL OR currency=$1 OR (
+        NOT EXISTS (SELECT FROM account_rules WHERE account_id=$2 AND risk_profile IS NOT NULL) AND
+        NOT EXISTS (SELECT FROM account_attempts WHERE account_id=$2 AND risk_profile IS NOT NULL) AND
+        NOT EXISTS (SELECT FROM eval_closes WHERE account_id=$2)))`,[cur,id,user_id]);
+    if (!changed.rowCount) return res.status(409).json({error:'Existing profiles or recorded balances use the original currency.'});
     res.json({ success: true, currency: cur });
   } catch (error: any) {
     console.error('Set currency error:', error);
@@ -354,22 +378,29 @@ router.get('/accounts/:id/prop-status', async (req: Request, res: Response) => {
     const numbers=(await client.query('SELECT prop_lock_trigger,prop_lock_floor,prop_daily_stop FROM accounts WHERE id=$1 AND user_id=$2',[id,owner])).rows[0];
     const money=(v:unknown)=>v == null ? null : Number(v);
     const config={lockTrigger:money(numbers.prop_lock_trigger),lockFloor:money(numbers.prop_lock_floor),dailyStop:money(numbers.prop_daily_stop)};
+    if (standing.profile) {
+      config.lockTrigger=standing.profile.rules.lockTrigger ?? null;
+      config.lockFloor=config.lockTrigger == null ? null : standing.profile.rules.lock ?? null;
+    }
     let evalGuard=null;
     if (standing.ddType==='eod' && standing.maxDrawdown!=null) {
       const all=(await client.query(`SELECT to_char(day,'YYYY-MM-DD') AS day,balance FROM eval_closes WHERE account_id=$1 ORDER BY day`,[id])).rows.map(r=>({day:String(r.day),balance:Number(r.balance)}));
       let closes=all, ignored=null;
-      if (attempt!==undefined) {
-        const win=(await client.query(`SELECT to_char(started_at,'YYYY-MM-DD') AS first,to_char(ended_at,'YYYY-MM-DD') AS last FROM account_attempts WHERE account_id=$1 AND id=$2`,[id,attempt])).rows[0];
+      if (attempt!==undefined || standing.profile && standing.attemptId) {
+        const win=(await client.query(`SELECT to_char(started_at,'YYYY-MM-DD') AS first,to_char(ended_at,'YYYY-MM-DD') AS last FROM account_attempts WHERE account_id=$1 AND id=$2`,[id,attempt ?? standing.attemptId])).rows[0];
         const split=splitByWindow(all,win.first,win.last);
         closes=split.inside;
         if(split.outside.length) ignored={count:split.outside.length,days:split.outside.map(c=>c.day)};
       }
-      const today=standing.firmToday;
-      const status=today && standing.startingBalance!=null && standing.target!=null ? computeEvalStatus({
+      const from=standing.profile?.rules.startDate;
+      if (from) closes=closes.filter(c=>c.day>=from);
+      // A configured trading day can label a manual close. It cannot attest firm standing.
+      const today=standing.profile ? standing.configuredRisk.day : standing.firmToday;
+      const status=standing.firmToday && today && standing.startingBalance!=null && standing.target!=null ? computeEvalStatus({
         ...config,start:Number(standing.startingBalance),target:Number(standing.target),maxLoss:Number(standing.maxDrawdown),
         consistencyPct:money(standing.consistencyPct),dailyLossLimit:money(standing.dailyLossLimit)
       },closes,{day:today,pnl:standing.todayPnl}) : null;
-      evalGuard={config,today,closes,ignored,status};
+      evalGuard={config,today,closes,ignored,status,currency:standing.currency};
     }
     await client.query('COMMIT');
     const level=standing.drawdownBreached===true ? 'breached' : standing.drawdownHeadroom!==null && standing.maxDrawdown>0 ? bufferLevel(standing.drawdownHeadroom,Number(standing.maxDrawdown)) : null;

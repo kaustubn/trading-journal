@@ -12,6 +12,7 @@ interface GuardData {
   closes: { day: string; balance: number }[];
   ignored?: { count: number; days: string[] } | null;
   status: EvalStatus | null;
+  currency?: string | null;
 }
 
 const LABEL: Record<GuardStatus, string> = {
@@ -78,7 +79,7 @@ export default function EvalGuard({ token, accountId, data, onChange }: {
             const check = s?.checks.find(x => x.day === c.day);
             return (
               <div key={c.day} className="eg-row">
-                <span>{c.day}</span><span>{money(c.balance, 2)}</span>
+                <span>{c.day}</span><span>{data.currency ? money(c.balance, 2, data.currency+' ') : 'Unavailable'}</span>
                 <span className={(check?.closePnl ?? 0) >= 0 ? 'positive' : 'negative'}>{check?.closePnl != null ? signedMoney(check.closePnl, 2) : ''}</span>
                 <button className="eg-del" title="Remove" onClick={() => remove(c.day)}><Trash2 className="ic-sm" /></button>
               </div>

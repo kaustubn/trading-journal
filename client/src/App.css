@@ -210,3 +210,15 @@ body {
 .settings-link svg { width: 16px; height: 16px; }
 .settings-link svg:last-child { margin-left: auto; }
 .settings-dialog .acct-pop, .settings-dialog .acct-ctx { position: static; margin-top: 4px; }
+
+.credential-editor form { padding: 0 0 16px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.credential-editor label { display: grid; gap: 4px; margin: 12px 0; font-size: var(--fs-sm); }
+.credential-editor input, .credential-actions button {
+  color: var(--text); background: var(--raised); border: 1px solid var(--border-strong);
+  border-radius: var(--r-md); padding: 10px; min-width: 0; min-height: 44px;
+}
+.credential-editor input { width: 100%; box-sizing: border-box; font-size: 16px; }
+.credential-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.credential-actions button { cursor: pointer; }
+.credential-actions [type=submit] { color: var(--accent-ink); background: var(--accent-soft); }
+.credential-editor [role=status]:empty { margin: 0; }

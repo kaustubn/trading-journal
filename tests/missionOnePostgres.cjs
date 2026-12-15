@@ -116,7 +116,7 @@ module.exports=async function({pool,api,a,b,check,sent}){
     assert.equal((await send(id,false,none.body.previewToken)).status,409);
     assert.equal(await counts(id),1);
   });
-  await check('M1 Lucid limits use scoped net closes and reach one pinned device only',async()=>{
+  await check('M1 Lucid limits use scoped net closes and reach one pinned Telegram chat only',async()=>{
     const id=await fixture('scoped');
     await pool.query(`UPDATE accounts SET prop_preset='lucid-25k',prop_starting_balance=25000,prop_profit_target=1250,
       prop_max_drawdown=1000,prop_lock_trigger=26100,prop_lock_floor=25100,prop_dd_type='eod',prop_lock_at_start=false,
@@ -140,7 +140,7 @@ module.exports=async function({pool,api,a,b,check,sent}){
     await Promise.all([sendPropAlerts(user,now),sendPropAlerts(user,now)]);
     await sendPropAlerts(user,now);
     assert.equal(sent.length-old,1);
-    assert.equal(sent[old][0].endpoint,'https://fcm.googleapis.com/wp/r2a-only');
+    assert.equal(sent[old],'101');
   });
   await check('M1 unavailable Lucid monitor never substitutes generic headroom warnings',async()=>{
     const id=(await row("SELECT id FROM accounts WHERE user_id=$1 AND account_name='scoped'",[a])).id;
@@ -180,6 +180,7 @@ module.exports=async function({pool,api,a,b,check,sent}){
     const route='/api/alerts/settings';
     const before=await row('SELECT * FROM alert_settings WHERE user_id=$1',[b]);
     const device=process.env.ALERT_PUSH_DEVICE_ID;
+    const prevChat=process.env.ALERT_TELEGRAM_CHAT_ID, prevBot=process.env.ALERT_TELEGRAM_BOT_TOKEN;
     process.env.ALERT_TELEGRAM_CHAT_ID='101'; process.env.ALERT_TELEGRAM_BOT_TOKEN='mock';
     delete process.env.ALERT_PUSH_DEVICE_ID;
     try {
@@ -201,7 +202,7 @@ module.exports=async function({pool,api,a,b,check,sent}){
       assert.equal(n,1);
     } finally {
       process.env.ALERT_PUSH_DEVICE_ID=device;
-      delete process.env.ALERT_TELEGRAM_CHAT_ID;delete process.env.ALERT_TELEGRAM_BOT_TOKEN;
+      process.env.ALERT_TELEGRAM_CHAT_ID=prevChat;process.env.ALERT_TELEGRAM_BOT_TOKEN=prevBot;
     }
   });
   await check('M1 fail closed on missing recipient binding',async()=>{
@@ -209,12 +210,14 @@ module.exports=async function({pool,api,a,b,check,sent}){
     const count=sent.length;
     const engine=require('../dist/services/alertsEngine');
     const other=(await loadUsers()).find(x=>x.user_id===b);
-    assert.ok(other);
-    await assert.rejects(engine.deliver(other,'synthetic',''));
+    assert.equal(other,undefined);
     const user=(await loadUsers()).find(x=>x.user_id===a);
+    assert.ok(user);
+    await assert.rejects(engine.deliver({...user,user_id:b},'synthetic',''));
     await assert.rejects(engine.deliver({...user,tg:true,chat:'-500',token:'mock'},'synthetic',''));
     delete process.env.ALERT_OWNER_ID;
-    assert.ok((await loadUsers()).length);
+    assert.deepEqual(await loadUsers(),[]);
+    await assert.rejects(engine.deliver(user,'synthetic',''));
     assert.equal((await tickAll()).users,0);
     assert.equal(sent.length,count);
   });

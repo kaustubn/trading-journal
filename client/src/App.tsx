@@ -2,6 +2,7 @@ import SiteGuide from './components/SiteGuide';
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import Calendar from './components/Calendar';
+import ReplaceCredentials from './components/ReplaceCredentials';
 import AccountSelector from './components/AccountSelector';
 import AddAccountModal from './components/AddAccountModal';
 import TradeList from './components/TradeList';
@@ -27,6 +28,8 @@ import PreMarket from './components/PreMarket';
 import Discipline from './components/Discipline';
 import Report from './components/Report';
 import PropFirms from './components/PropFirms';
+import PassPlanner from './components/PassPlanner';
+import ProfileSettings from './components/ProfileSettings';
 import SizeLab from './components/SizeLab';
 import Challenges from './components/Challenges';
 import Coach from './components/Coach';
@@ -86,7 +89,7 @@ const PAGE_META: Record<string, { title: string; sub: string; icon: React.Compon
   practicelog: { title: 'Practice Log', icon: Timer, sub: 'Time you spend practising on Market Chart replay: hours, streaks, sample size per setup and the historical days you have covered.' },
   patterns: { title: 'Pattern Finder', icon: ScanSearch, sub: 'Edge Hunter searches 5 years of NQ for repeating patterns and the stop / target that suit them, and tells you honestly which ones are just luck.' },
   backtestlab: { title: 'Backtest Lab', icon: FlaskConical, sub: 'Stress-test a run before risking money: equity, drawdown, prop-challenge pass rate and reshuffled-order risk.' },
-  strategy: { title: 'Strategy Rules', icon: Workflow, sub: 'Write down each strategy’s entry, exit and risk rules so you trade it the same way every time.' },
+  strategy: { title: 'Playbooks & Strategy Rules', icon: Workflow, sub: 'Write down each strategy’s entry, exit and risk rules so you trade it the same way every time.' },
   checklist: { title: 'Entry Checklist', icon: ListChecks, sub: 'Run this before every entry. If any gate fails, there is no trade. The score decides A, B or C.' },
   risk: { title: 'Risk & Sizing', icon: ShieldCheck, sub: 'How much to risk per trade, how many contracts to trade, and when to stop for the day.' },
   news: { title: 'News', icon: Newspaper, sub: 'What is coming that can move NQ, breaking market news, and notifications on your phone.' },
@@ -104,6 +107,7 @@ interface Account {
   broker: string;
   account_number: string;
   account_name: string;
+  has_credentials?: boolean;
   account_type?: string;
   currency?: string;
   timezone?: string | null;
@@ -135,7 +139,7 @@ const PRO_VIEWS = new Set(['coach', 'emotions', 'challenges', 'setups', 'breakdo
 const FEATURE_LABEL: Record<string, string> = {
   coach: 'Coach', emotions: 'Emotions', challenges: 'Challenges', setups: 'Setups',
   breakdown: 'Time & Sessions', discipline: 'Discipline', report: 'Report', charts: 'P&L charts',
-  compare: 'Paper vs Real', risk: 'Risk & Sizing', strategy: 'Strategy Rules',
+  compare: 'Paper vs Real', risk: 'Risk & Sizing', strategy: 'Playbooks & Strategy Rules',
 };
 
 export default function App() {
@@ -210,6 +214,7 @@ export default function App() {
   const sidebar = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const settings = useRef<HTMLDialogElement>(null);
+  const [profileRevision, refreshProfile] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [previousViews, setPreviousViews] = useState<string[]>([]);
   useEffect(() => {
@@ -271,7 +276,7 @@ export default function App() {
         ...(isAdmin ? [{ key: 'marketchart', label: 'Market Chart', icon: CandlestickChart }, { key: 's1practice', label: 'S1 Practice', icon: Target }, { key: 'practicelog', label: 'Practice Log', icon: Timer }, { key: 'patterns', label: 'Pattern Finder', icon: ScanSearch }] : []),
         ...(historicalAllowed ? [{key:'historicalread', label:'Historical Chart', icon:CandlestickChart}] : []),
         { key: 'backtestlab', label: 'Backtest Lab', icon: FlaskConical },
-        { key: 'strategy', label: 'Strategy Rules', icon: Workflow },
+        { key: 'strategy', label: 'Playbooks & Strategy Rules', icon: Workflow },
       ]
     },
     {
@@ -530,6 +535,7 @@ export default function App() {
     alert('Pro checkout is being finalized. You will be able to upgrade right here shortly.');
   };
 
+  const credentialAccount = accounts.find(a => a.id === selectedAccount && a.has_credentials);
   const accountSelector = <AccountSelector
             accounts={accounts}
             selectedAccount={selectedAccount}
@@ -584,6 +590,12 @@ export default function App() {
           <button className="hdr-icon" aria-label="Close settings" autoFocus onClick={() => settings.current?.close()}><X /></button>
         </div>
         {accountSelector}
+        {token && credentialAccount && <ReplaceCredentials key={credentialAccount.id} token={token} account={credentialAccount} />}
+        {token && selectedAccount && <ProfileSettings key={[selectedAccount,selectedAttempt].join('/')}
+          scope={{accountId:selectedAccount,token,attempt:selectedAttempt}} onSaved={currency=>{
+            if (currency) setAccounts(list=>list.map(a=>a.id===selectedAccount?{...a,currency}:a));
+            refreshProfile(v=>v+1);
+          }} />}
         <h3>Notifications</h3>
         {isPro && selectedAccount && <button className="settings-link" onClick={() => settingsDestination('risk', 'phone-alerts')}><Bell />Phone alerts<ChevronRight /></button>}
         {isAdmin && <><h3>Chart</h3><button className="settings-link" onClick={() => settingsDestination('marketchart')}><CandlestickChart />Market Chart<ChevronRight /></button>
@@ -708,9 +720,21 @@ export default function App() {
           )}
 
           {!showWall && <>
+          {token && selectedAccount && attempts.length>0 && ['strategy','risk','coach','sizelab'].includes(view) &&
+            <div className="kit"><label>Risk attempt
+              <select aria-label="Risk attempt" value={selectedAttempt ?? ''} onChange={e=>{
+                if (scope===accountGeneration.current) setSelectedAttempt(e.target.value ? Number(e.target.value) : null);
+              }}>
+                <option value="">Active profile · select one attempt to review</option>
+                {attempts.map(a=><option key={a.id} value={a.id}>{a.seq} · {a.label}</option>)}
+              </select>
+            </label></div>}
+          {token && selectedAccount && ['strategy','risk','coach'].includes(view) &&
+            <ErrorBoundary name="Account risk"><PassPlanner key={[view,selectedAccount,selectedAttempt,profileRevision].join('/')}
+              scope={{token,accountId:selectedAccount,attempt:selectedAttempt}} view={view}/></ErrorBoundary>}
           {/* ---- DASHBOARD ---- */}
           {token && <NewsBlackoutBanner token={token} accountId={selectedAccount || null} />}
-          {token && <PropBreachBanner token={token} accountId={selectedAccount || null} attempt={selectedAttempt} />}
+          {token && <PropBreachBanner key={[selectedAccount,selectedAttempt,profileRevision].join("/")} token={token} accountId={selectedAccount || null} attempt={selectedAttempt} />}
           {token && <RuleBreakBanner token={token} accountId={selectedAccount || null} onNavigate={go} />}
           {/* Date-range bar (filters Overview + Setup Performance + Breakdown + Report) */}
           {token && selectedAccount && ['dashboard', 'setups', 'breakdown', 'report'].includes(view) && (
@@ -754,7 +778,7 @@ export default function App() {
                 </ErrorBoundary>
               )}
               {token && selectedAccount && (<>
-                <ErrorBoundary name="Prop Status"><PropStatus token={token} accountId={selectedAccount} attempt={selectedAttempt} /></ErrorBoundary>
+                <ErrorBoundary name="Prop Status"><PropStatus key={[selectedAccount,selectedAttempt,profileRevision].join("/")} token={token} accountId={selectedAccount} attempt={selectedAttempt} /></ErrorBoundary>
                 <ErrorBoundary name="Edge check"><EdgeOddsCard token={token} accountId={selectedAccount} attempt={selectedAttempt} onNavigate={go} /></ErrorBoundary>
                 <ErrorBoundary name="Today"><TodayCard token={token} onNavigate={go} isAdmin={isAdmin} /></ErrorBoundary>
                 <ErrorBoundary name="Discipline score"><DisciplineCard token={token} accountId={selectedAccount} refreshKey={habitsKey} onNavigate={go} /></ErrorBoundary>
@@ -851,7 +875,7 @@ export default function App() {
             ) : null} /></ErrorBoundary>
           )}
           {token && view === 'sizelab' && (
-            <ErrorBoundary name="Size & Pass Lab"><SizeLab token={token} /></ErrorBoundary>
+            <ErrorBoundary name="Size & Pass Lab"><SizeLab key={[selectedAccount,selectedAttempt,profileRevision].join("/")} token={token} account={selectedAccount} attempt={selectedAttempt} /></ErrorBoundary>
           )}
           {view === 'propfirms' && (
             <ErrorBoundary name="Prop Firms"><PropFirms /></ErrorBoundary>

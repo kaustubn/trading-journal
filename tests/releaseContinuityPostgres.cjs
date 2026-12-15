@@ -41,22 +41,44 @@ async function main() {
     const text=await r.text();return {status:r.status,body:r.headers.get('content-type')?.includes('json')?JSON.parse(text):null};
   };
   const device={endpoint:'https://fcm.googleapis.com/wp/r2a-only',keys:{p256dh:'a'.repeat(87),auth:'b'.repeat(22)}};
-  const sent=[];
+  const sent=[], telegram=require('../dist/services/telegramService');
+  const originalTelegram=telegram.sendTelegram;
+  let pushed=0;
+  telegram.sendTelegram=async (token,chat)=>{assert.equal(token,'mock');assert.equal(chat,'101');sent.push(chat);};
   const originalSend=push.sendToDevice, originalNews=news.upcoming;
-  push.sendToDevice=async(...args)=>{sent.push(args);return 201;};
+  push.sendToDevice=async()=>{pushed++;throw Error('unexpected push');};
   news.upcoming=async()=>({events:[{utc:new Date(Date.now()+300000).toISOString().slice(0,16)+':00Z',impact:'high',kind:'macro',ny_time:'12:00',title:'Synthetic fixture release'}]});
   try {
     await check('unauthenticated registration refused',async()=>assert.equal((await api('POST','/api/alerts/push/subscribe',null,{subscription:device})).status,401));
-    await check('owner registers device',async()=>assert.equal((await api('POST','/api/alerts/push/subscribe',a,{subscription:device})).status,200));
-    await check('other owner cannot claim same device',async()=>assert.equal((await api('POST','/api/alerts/push/subscribe',b,{subscription:device})).status,409));
+    await check('owner cannot register device',async()=>assert.equal((await api('POST','/api/alerts/push/subscribe',a,{subscription:device})).status,503));
+    assert.equal((await pool.query('SELECT 1 FROM push_subs')).rowCount,0);
     // Represent a pre-existing device even when registration in an earlier build was disabled.
     await pool.query('INSERT INTO push_subs(user_id,endpoint,p256dh,auth,label) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',[a,device.endpoint,device.keys.p256dh,device.keys.auth,'fixture']);
     await pool.query('INSERT INTO alert_settings(user_id,account_id,push_enabled,news,earnings,rules,prop,brief,headlines,bigmove,quiet_on) VALUES($1,$2,true,true,false,false,false,false,false,false,false) ON CONFLICT(user_id) DO UPDATE SET account_id=$2,push_enabled=true,news=true,earnings=false,rules=false,prop=false,brief=false,headlines=false,bigmove=false,quiet_on=false',[a,acct]);
+    await check('other owner cannot claim an existing device',async()=>{
+      assert.equal((await api('POST','/api/alerts/push/subscribe',b,{subscription:device})).status,503);
+      assert.deepEqual((await pool.query('SELECT user_id FROM push_subs WHERE endpoint=$1',[device.endpoint])).rows,[{user_id:a}]);
+      assert.equal((await pool.query('SELECT 1 FROM alert_settings WHERE user_id=$1',[b])).rowCount,0);
+    });
+    process.env.ALERT_TELEGRAM_CHAT_ID='101';
+    process.env.ALERT_TELEGRAM_BOT_TOKEN='mock';
     process.env.ALERT_OWNER_ID=String(a);
     process.env.ALERT_PUSH_DEVICE_ID=String((await pool.query('SELECT id FROM push_subs WHERE user_id=$1',[a])).rows[0].id);
     process.env.ALERT_NOT_BEFORE='2026-01-01T00:00:00Z';
+    await check('legacy push alone cannot authorize scheduled delivery',async()=>{
+      assert.deepEqual(await require('../dist/services/alertsEngine').loadUsers(),[]);
+      assert.equal((await require('../dist/services/alertsEngine').tickAll()).users,0);
+      assert.equal(pushed+sent.length,0);
+    });
+    await check('owner consent through settings clears the cached empty audience',async()=>{
+      const opted=await api('PUT','/api/alerts/settings',a,{enabled:true,account_id:acct,news:true,
+        earnings:false,rules:false,prop:false,brief:false,headlines:false,bigmove:false,quiet_on:false});
+      assert.equal(opted.status,200);
+      assert.equal(opted.body.settings.enabled,true);
+      assert.equal(opted.body.settings.push_enabled,false);
+    });
     await check('scheduler rejects user token',async()=>assert.equal((await api('POST','/api/alerts/tick',a)).status,401));
-    await check('configured device receives scheduled synthetic alert',async()=>{assert.equal((await api('POST','/api/alerts/tick',process.env.ALERT_SCHEDULER_TOKEN)).status,204);assert.equal(sent.length,1);});
+    await check('only configured Telegram chat receives scheduled synthetic alert',async()=>{assert.equal((await api('POST','/api/alerts/tick',process.env.ALERT_SCHEDULER_TOKEN)).status,204);assert.equal(sent.length,1);});
     await check('second tick does not send twice',async()=>{assert.equal((await api('POST','/api/alerts/tick',process.env.ALERT_SCHEDULER_TOKEN)).status,204);assert.equal(sent.length,1);});
     await check('recipient lists remain isolated',async()=>{const reply=await api('GET','/api/alerts/push/devices',b);assert.equal(reply.status,200);assert.equal(reply.body.devices.length,0);});
     const engine=require('../dist/services/alertsEngine');
@@ -123,9 +145,9 @@ async function main() {
       const other=(await pool.query("INSERT INTO accounts(user_id,account_name,account_number,broker) VALUES($1,'Incomplete','mixed','manual') RETURNING id",[b])).rows[0].id;
       await pool.query("INSERT INTO alert_settings(user_id,account_id,push_enabled,prop,news,earnings,rules,brief,headlines,bigmove) VALUES($1,$2,true,true,false,false,false,false,false,false) ON CONFLICT(user_id) DO UPDATE SET account_id=excluded.account_id,push_enabled=true,prop=true,news=false,earnings=false,rules=false,brief=false,headlines=false,bigmove=false",[b,other]);
       const secondDevice={...device,endpoint:device.endpoint.replace(/[^/]+$/,'SecondFixtureDevice')};
-      assert.equal((await api('POST','/api/alerts/push/subscribe',b,{subscription:secondDevice})).status,200);
+      assert.equal((await api('POST','/api/alerts/push/subscribe',b,{subscription:secondDevice})).status,503);
       await pool.query('UPDATE alert_settings SET account_id=$2,prop=true,news=false WHERE user_id=$1',[a,id]);
-      assert.equal((await engine.loadUsers()).filter(u=>u.prop && [a,b].includes(u.user_id)).length,2);
+      assert.deepEqual((await engine.loadUsers()).filter(u=>u.prop).map(u=>u.user_id),[a]);
       const pp=await require('../dist/services/propStatus').getPropStatus(other,b,undefined,new Date(testTime));
       assert.equal(pp.configuredRisk.dailyHeadroom,null);assert.ok(pp.configuredRisk.reason);
       const selected=(await engine.loadUsers()).find(v=>v.user_id===a);
@@ -146,12 +168,12 @@ async function main() {
     try {
       await pool.query('UPDATE alert_settings SET account_id=$2,prop=true,news=false WHERE user_id=$1',[a,id]);
       const u=(await engine.loadUsers()).find(v=>v.user_id===a);
-      await check('qualifying daily loss at equality reaches only the bound device once',async()=>{
+      await check('qualifying daily loss at equality reaches only the bound chat once',async()=>{
         const {getPropStatus}=require('../dist/services/propStatus');
         const p=await getPropStatus(id,a,attempt,new Date(fixed));
         assert.deepEqual([p.todayPnl,p.dailyHeadroom,p.dailyState],[-1,0,'confirmed_breach']);
         const start=sent.length;await engine.tickUser(u,fixed);await engine.tickUser(u,fixed);
-        assert.equal(sent.length,start+1); assert.equal(sent.at(-1)[0].endpoint,device.endpoint);
+        assert.equal(sent.length,start+1); assert.equal(sent.at(-1),'101');
       });
       await check('both low-headroom warnings reach the owned mock exactly once',async()=>{
         const bound=rules.resolvePropRule;
@@ -161,7 +183,7 @@ async function main() {
           const p=await require('../dist/services/propStatus').getPropStatus(id,a,attempt,new Date(fixed));
           assert.deepEqual([p.drawdownHeadroom,p.dailyHeadroom,p.drawdownState,p.dailyState],[0.25,0.25,'confirmed_no_breach','confirmed_no_breach']);
           const n=sent.length;await engine.tickUser(u,fixed);await engine.tickUser(u,fixed);
-          assert.equal(sent.length,n+2);assert.ok(sent.slice(n).every(call=>call[0].endpoint===device.endpoint));
+          assert.equal(sent.length,n+2);assert.ok(sent.slice(n).every(chat=>chat==='101'));
           const rows=await pool.query("SELECT key,delivery_outcome FROM alert_log WHERE user_id=$1 AND key LIKE '%test-warning%'",[a]);
           assert.equal(rows.rowCount,2);assert.ok(rows.rows.every(row=>row.delivery_outcome==='accepted'));
           assert.ok(rows.rows.some(row=>row.key.includes('floor-warning')));assert.ok(rows.rows.some(row=>row.key.includes('daily-warning')));
@@ -183,7 +205,9 @@ async function main() {
       });
     } finally {rules.resolvePropRule=originalBinding;}
     await require('./missionOnePostgres.cjs')({pool,api,a,b,acct,device,sent,check});
+    await check('all legacy push transports remained idle',async()=>assert.equal(pushed,0));
   } finally {
+    telegram.sendTelegram=originalTelegram;
     push.sendToDevice=originalSend;news.upcoming=originalNews;
     server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
   }

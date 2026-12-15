@@ -3,7 +3,8 @@ import axios from 'axios';
 import { ShieldCheck, OctagonX, Trophy, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { num, money } from '../utils/format';
 import '../styles/PropStatus.css';
-import { PROP_PRESETS, DdType } from '../../../src/shared/propRules';
+import { Monitor } from './PassPlanner';
+import { DdType } from '../../../src/shared/propRules';
 import EvalGuard from './EvalGuard';
 
 const DD_LABEL: Record<DdType, string> = { eod: 'end-of-day trailing', intraday: 'intraday trailing', static: 'static' };
@@ -24,17 +25,6 @@ export default function PropStatus({ token, accountId, attempt }: PropStatusProp
     consistency_pct: '', min_trading_days: '', dd_type: 'eod' as DdType, lock_at_start: false, preset: '',
     lock_trigger: '', lock_floor: '', daily_stop: '',
   });
-  const applyPreset = (id: string) => {
-    const p = PROP_PRESETS.find(x => x.id === id);
-    if (!p) { setForm(f => ({ ...f, preset: '' })); return; }
-    const v = (x: number | null) => (x == null ? '' : String(x));
-    setForm(f => ({ ...f, preset: p.id, starting_balance: String(p.size), profit_target: v(p.target), max_drawdown: v(p.maxDrawdown),
-      daily_loss_limit: v(p.dailyLoss), consistency_pct: v(p.consistencyPct), min_trading_days: v(p.minDays), dd_type: p.ddType,
-      lock_at_start: p.lockAtStart, trailing: p.ddType !== 'static',
-      lock_trigger: v(p.lockTrigger ?? null), lock_floor: v(p.lockFloor ?? null) }));
-  };
-  const preset = PROP_PRESETS.find(x => x.id === form.preset);
-
   // quiet = refresh in place (no loading flash), e.g. after typing a closing balance
   const load = async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -75,6 +65,10 @@ export default function PropStatus({ token, accountId, attempt }: PropStatusProp
 
   if (loading) return null;
 
+  if (status?.profile) return <section className="kit kit-panel">
+    <Monitor data={status}/>
+    {status.evalGuard && <EvalGuard token={token} accountId={accountId} data={status.evalGuard} onChange={()=>load(true)} />}
+  </section>;
   const l=status?.lucid;
   const usd=(x:number|null)=>x==null?'unavailable':money(x,2,'USD ');
   const configuredMonitor = l ? <section role="status" aria-label="LucidFlex evaluation">
@@ -115,13 +109,7 @@ export default function PropStatus({ token, accountId, attempt }: PropStatusProp
       <div className="prop-status">
         <div className="prop-header"><h3><ShieldCheck className="ic-sm" /> Prop-firm rules</h3></div>
         <div className="prop-form">
-          <div className="pf-field pf-wide"><label>Firm preset <span className="pf-hint">fills the fields; check them against your firm's current rules</span></label>
-            <select value={form.preset} onChange={e => applyPreset(e.target.value)}>
-              <option value="">Custom rules</option>
-              {PROP_PRESETS.map(p => <option key={p.id} value={p.id}>{p.firm} — {p.plan}</option>)}
-            </select>
-            {preset && <span className="pf-hint">{preset.note} Rules checked {preset.checked} ({preset.source}).</span>}
-          </div>
+          <p>Use Settings for confirmed profiles and attempt overrides. These are legacy account rules.</p>
           <div className="pf-field"><label>Starting Balance</label>
             <input type="number" value={form.starting_balance} placeholder="24000"
               onChange={e => setForm({ ...form, starting_balance: e.target.value })} /></div>

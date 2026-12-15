@@ -64,8 +64,12 @@ export function contractsFor(t: LabTrade, s: Sizing, a: Account, lossStreak: num
 }
 /** $ cost of one trade's fills (commission + slippage on the entry and on a stop / time / unknown exit). */
 export function costUsd(t: LabTrade, q: number, s: Sizing, c: Costs) {
-  const pv = POINT_VALUE[s.contract], sl = slips(c), kind = t[7] ?? -1;
-  return q * ((sl.e + (kind === 0 ? 0 : sl.x)) * pv + c.commission);
+  return fillCostUsd(s.contract, q, c, t[7] === 0);
+}
+
+export function fillCostUsd(contract: Sizing['contract'], quantity: number, costs: Costs, limitTarget: boolean) {
+  const sl = slips(costs);
+  return quantity * ((sl.e + (limitTarget ? 0 : sl.x)) * POINT_VALUE[contract] + costs.commission);
 }
 export function tradeUsd(t: LabTrade, q: number, s: Sizing, c: Costs) {
   return q * t[4] * t[3] * POINT_VALUE[s.contract] - costUsd(t, q, s, c);

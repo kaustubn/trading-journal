@@ -1,3 +1,4 @@
+import { generateToken } from '../src/middleware/auth';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Request, Response } from 'express';
@@ -75,16 +76,22 @@ test('scheduler suppresses overlapping and recent work, rolls back failure and l
   assert.equal(connect.mock.callCount(), previous);
 });
 
-test('push subscription conflict returns a generic conflict before changing alert settings', async t => {
+test('signed push registration fails closed before any subscription or settings write', async t => {
   const query = t.mock.method(pool, 'query', () => { throw Error('unexpected settings write'); });
-  t.mock.method(pool, 'connect', async () => ({ release() {}, query: async () => ({ rowCount: 0, rows: [] }) }));
-  const handler = router.stack.find(l => l.route?.path === '/push/subscribe')!.route!.stack[0].handle as Function;
-  const res = response();
-  await handler({ userId: 5, body: { subscription: { endpoint: 'https://fcm.googleapis.com/wp/synthetic-device',
-    keys: { p256dh: 'a'.repeat(64), auth: 'b'.repeat(24) } } } }, res);
-  assert.equal(res.code, 409);
-  assert.deepEqual(res.body, { error: 'Device subscription unavailable' });
+  const connect = t.mock.method(pool, 'connect', () => { throw Error('unexpected subscription write'); });
+  const old = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = 'x'.repeat(64);
+  t.after(() => { if (old === undefined) delete process.env.JWT_SECRET; else process.env.JWT_SECRET = old; });
+  for (const user of [5, 6]) {
+    const res = response();
+    const req = { method:'POST', url:'/push/subscribe', headers:{ authorization:'Bearer '+generateToken(user) },
+      body:{ subscription:{endpoint:'https://fcm.googleapis.com/wp/synthetic-device',
+        keys:{p256dh:'a'.repeat(64),auth:'b'.repeat(24)}} } };
+    router(req as unknown as Request, res as unknown as Response, () => assert.fail('registration fell through'));
+    assert.equal(res.code, 503);
+  }
   assert.equal(query.mock.callCount(), 0);
+  assert.equal(connect.mock.callCount(), 0);
 });
 
 test('shutdown waits for every admitted scheduler job, including post-delivery persistence',async()=>{

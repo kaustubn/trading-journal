@@ -32,16 +32,23 @@ export interface AlertUser {
   quiet?: Quiet | null;   // quiet hours: no market news pings inside this window
 }
 
-/** One alert to every channel the user has on: Telegram and / or app notifications. Fails only if all fail. */
+// Delivery adapters are separate from authorization. Scheduled traffic only enables the private channel.
+interface NotificationChannel {
+  selected: (u:AlertUser)=>boolean;
+  send: (u:AlertUser,title:string,body:string,tag?:string)=>Promise<unknown>;
+}
+const channels:NotificationChannel[]=[
+  {selected:u=>!!(u.tg!==false && u.token && u.chat),
+    send:(u,title,body)=>sendTelegram(u.token,u.chat,body ? title+'\n'+body : title)},
+  {selected:u=>!!u.push,send:async(u,title,body,tag)=>{
+    if (!await pushUser(u.user_id,{title,body,tag},true)) throw new DeliveryRejected('No active notification recipient');
+  }}
+];
 export async function deliver(u: AlertUser, title: string, body: string, tag?: string): Promise<void> {
   const scope=alertScope();
   if (!scope || u.user_id !== scope.owner || (u.push && !scope.device) ||
       (u.tg !== false && u.chat && u.chat !== scope.chat)) throw new DeliverySuppressed();
-  const tasks: Promise<unknown>[] = [];
-  if (u.tg !== false && u.token && u.chat) tasks.push(sendTelegram(u.token, u.chat, body ? `${title}\n${body}` : title));
-  if (u.push) tasks.push(pushUser(u.user_id, { title, body, tag }, true).then(count => {
-    if (!count) throw new DeliveryRejected('No active notification recipient');
-  }));
+  const tasks=channels.filter(c=>c.selected(u)).map(c=>c.send(u,title,body,tag));
   if (!tasks.length) throw new DeliverySuppressed();
   const results = await Promise.allSettled(tasks);
   const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected').map(r => r.reason);
@@ -80,7 +87,7 @@ export async function deliverScheduled(u: AlertUser, category: Category, now: nu
     const scope=alertScope();
     const tg=!!(u.tg && scope && scope.owner===u.user_id && scope.chat===u.chat && settings.enabled &&
       settings.telegram_chat===u.chat && u.token && process.env.ALERT_TELEGRAM_BOT_TOKEN===u.token);
-    const push = !!(u.push && settings.push_enabled);
+    const push = false;
     if (!tg && !push) throw new DeliverySuppressed();
     transportStarted = true;
     await transport({...u,tg,push},title,body,tag);
@@ -108,7 +115,7 @@ export async function loadUsers(owner?:number): Promise<AlertUser[]> {
       x.enabled && process.env.ALERT_TELEGRAM_BOT_TOKEN);
     return { user_id: x.user_id, token: tg ? process.env.ALERT_TELEGRAM_BOT_TOKEN! : '', chat: tg ? x.telegram_chat : '', account_id: x.account_id,
       news: x.news, earnings: x.earnings, rules: x.rules, prop: x.prop, brief: x.brief, lead_min: Math.max(10, Number(x.lead_min) || 15),   // checks run every 10 min: a shorter lead could miss a release
-      tg, push: !!(x.push_enabled && x.has_push), headlines: x.headlines !== false, bigmove: x.bigmove !== false, bigmove_pct: Number(x.bigmove_pct) || 0.6,
+      tg, push: false, headlines: x.headlines !== false, bigmove: x.bigmove !== false, bigmove_pct: Number(x.bigmove_pct) || 0.6,
       quiet: x.quiet_on === false ? null : { from: String(x.quiet_from ?? '22:00').trim(), to: String(x.quiet_to ?? '05:00').trim(), tz: x.quiet_tz || 'BC' } };
   }).filter(u => u.tg || u.push);
 }
@@ -137,7 +144,7 @@ export async function sendPropAlerts(u: AlertUser, now: number, sink?: typeof de
       if (room===null || !(Number(limit)>0) || room>=Number(limit)/4) continue;
       const level=room<=0?'limit reached':'low headroom';
       const key=['configured',u.account_id,p.attemptId??'account',kind,risk.day,level].join(':');
-      const text=risk.label+' Journal '+kind+': '+level+' ('+room.toFixed(2)+' '+p.currency+' remaining).';
+      const text=risk.label+' '+(p.profile?.spec.symbol ?? 'Account')+' journal '+kind+': '+level+' ('+room.toFixed(2)+' '+p.currency+' remaining).';
       if(await once(u.user_id,key,()=>sink?sink(u,text,'',key):deliverScheduled(u,'prop',now,text,'',key)))sent.push(key);
     }
     }
@@ -198,7 +205,7 @@ export async function briefText(u: AlertUser, now = Date.now()): Promise<string>
   if (u.account_id) {
     try {
       const s = await score(u.user_id, u.account_id);
-      lines.push('', `🎯 Discipline ${s.score ?? '–'}/100 · level ${s.level.name} · rule-free streak ${s.streaks.ruleFree} days · plan streak ${s.streaks.plan}`);
+      if (!('unavailable' in s)) lines.push('', `🎯 Discipline ${s.score ?? '–'}/100 · level ${s.level.name} · rule-free streak ${s.streaks.ruleFree} days · plan streak ${s.streaks.plan}`);
     } catch { /* optional */ }
   }
   return lines.join('\n');
@@ -260,7 +267,7 @@ export async function tickUser(u: AlertUser, now = Date.now(), sink?: typeof del
     const assessment=await violations(u.user_id,u.account_id,1,null,new Date(now));
     const today=assessment.today;
     if (!today) throw new Error('Account session day unavailable');
-    
+
     const v=assessment.list.filter(x=>x.day===today);
     for (const x of v) {
       const key = `rule:${u.account_id}:${today}:${x.rule}`;
@@ -292,7 +299,7 @@ async function tickUsers(now: number) {
   }
   if (now < scope.start) return {users:0,sent:0,errors:[],skipped:'Before activation'};
   const users = (await loadUsers(scope.owner)).map(u=>({...u,
-    tg:!!u.tg && u.chat===scope.chat, push:!!u.push && !!scope.device
+    tg:!!u.tg && u.chat===scope.chat, push:false
   })).filter(u=>u.user_id===scope.owner && (u.tg || u.push));
   if (!users.length) { noUsersUntil = now + 3600000; return { users: 0, sent: 0, errors: [] }; }
   let sent = 0; const errors: string[] = [];

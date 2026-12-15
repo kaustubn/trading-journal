@@ -1,3 +1,4 @@
+import { activeProfile, coachStats } from '../shared/riskProfile';
 import { configuredRisk, lucidMonitor } from './configuredRisk';
 import { partialRealizations } from '../shared/partialAttribution';
 import { attemptAt, executionDay, verifiedAttemptWindows, type AttemptBoundary } from '../shared/executionAttribution';
@@ -13,7 +14,7 @@ export async function getPropStatus(accountId: number, ownerId: number, attempt?
   // Settings, attempt identity and trade rows share one statement snapshot. An invalid explicit
   // attempt cannot fall back to an account-wide report or read its trades.
   const result = await db.query(`WITH scope AS (
-    SELECT a.id,a.user_id,a.currency,a.timezone,a.day_boundary_hour,a.prop_starting_balance,a.prop_profit_target,
+    SELECT a.id,a.user_id,a.account_type,a.currency,a.timezone,a.day_boundary_hour,a.prop_starting_balance,a.prop_profit_target,
       a.prop_lock_trigger,a.prop_lock_floor,a.prop_max_drawdown,a.prop_daily_loss_limit,a.prop_dd_type,a.prop_trailing,a.prop_lock_at_start,a.prop_preset,
       a.prop_consistency_pct,a.prop_min_trading_days,
       (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',w.id,'status',w.status,
@@ -23,19 +24,44 @@ export async function getPropStatus(accountId: number, ownerId: number, attempt?
       (SELECT CASE WHEN count(*)=1 THEN min(p.id) END FROM account_attempts p WHERE p.account_id=a.id
        AND (($3::int IS NULL AND p.status='active') OR p.id=$3)) AS attempt_id
     FROM accounts a WHERE a.id=$1 AND a.user_id=$2)
-    SELECT a.*, t.symbol,t.id AS trade_id, t.attempt_id AS trade_attempt, ${reportEvidenceSql},
+    SELECT a.*, CASE WHEN row_number() OVER (ORDER BY t.id)=1 THEN ar.risk_profile END AS base_profile,
+      CASE WHEN row_number() OVER (ORDER BY t.id)=1 THEN aa.risk_profile END AS attempt_profile,
+      t.quantity, CASE WHEN aa.id IS NOT NULL AND (ar.risk_profile IS NOT NULL OR aa.risk_profile IS NOT NULL)
+        AND ${genuineDateSql} AND NULLIF(btrim(a.timezone),'') IS NOT NULL
+        THEN to_char(journal_wall_to_utc(t.entry_time,a.timezone) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END AS entry_instant,
+      t.symbol,t.id AS trade_id, t.attempt_id AS trade_attempt, ${reportEvidenceSql},
       t.financial_evidence->>'side' AS side,t.financial_evidence->'entries' AS entries,
       t.financial_evidence->'exits' AS exits,t.financial_evidence->'commissionCents' AS commission,
       t.financial_evidence->'exchangeFeeCents' AS exchange_fee,
       CASE WHEN ${genuineDateSql} AND t.exit_time IS NOT NULL AND
         t.financial_evidence->>'closeInstantUtc'=${closeWallMillisSql}
         THEN t.financial_evidence->>'closeInstantUtc' END AS instant
-    FROM scope a LEFT JOIN trades t ON t.account_id=a.id
+    FROM scope a
+    LEFT JOIN account_rules ar ON ar.account_id=a.id
+    LEFT JOIN account_attempts aa ON aa.account_id=a.id AND aa.id=a.attempt_id
+    LEFT JOIN trades t ON t.account_id=a.id
       AND NOT ${modeledOriginSql}
     WHERE $3::int IS NULL OR a.attempt_id IS NOT NULL ORDER BY instant NULLS FIRST,t.id`,[accountId,ownerId,attempt ?? null]);
   const a = result.rows[0];
   if (!a) return null;
-  const binding = a.attempt_id === null ? null : resolvePropRule(ownerId,accountId,a.attempt_id);
+  const metadata=result.rows.find(row=>row.base_profile || row.attempt_profile);
+  const profile=activeProfile(metadata?.base_profile,metadata?.attempt_profile);
+  const selected=profile?.rules;
+  const kind=selected?.kind ?? a.account_type;
+  const requireStart=kind==='evaluation' || kind==='funded' ||
+    (!selected?.kind && (!!selected?.firm || !!a.prop_preset || !['paper','personal','backtest'].includes(kind)));
+  if (selected) Object.assign(a, {
+    prop_starting_balance:selected.balance ?? null, prop_profit_target:selected.target ?? null,
+    prop_dd_type:selected.drawdown ?? null, prop_max_drawdown:selected.distance ?? null,
+    prop_daily_loss_limit:selected.dailyLoss ?? null, prop_consistency_pct:selected.consistency ?? null,
+    prop_min_trading_days:selected.minDays ?? null, prop_lock_trigger:selected.lockTrigger ?? null,
+    prop_lock_floor:selected.lockTrigger ? selected.lock ?? null : null,
+    prop_lock_at_start:false, prop_trailing:selected.drawdown ? selected.drawdown!=='static' : null,
+    prop_preset:null, floorCap:selected.lockTrigger ? null : selected.lock ?? null,
+    profileStart:selected.startDate ?? (requireStart ? null : undefined),
+    timezone:selected.zone ?? null, day_boundary_hour:selected.boundary ?? null
+  });
+  const binding = profile || a.attempt_id === null ? null : resolvePropRule(ownerId,accountId,a.attempt_id);
   const windows = verifiedAttemptWindows(ownerId,accountId,a.windows as AttemptBoundary[]);
   const window = windows?.find(w=>w.id===a.attempt_id);
   const overlaps = window && windows!.some(w=>w.id!==window.id &&
@@ -111,8 +137,21 @@ export async function getPropStatus(accountId: number, ownerId: number, attempt?
   // A missing/ambiguous attempt returns no trade rows. Distinguish that from a genuinely empty attempt.
   if (!scoped) Object.assign(standing,{grossPnl:null,netPnl:null,todayPnl:null,equity:null});
   const active=a.windows.filter((w:AttemptBoundary)=>w.status==='active');
+  const ruleDay=firmDayFormatter(selected?.zone ?? null, selected?.boundary ?? null);
+  const start=selected?.startDate;
+  const activeDates=start ? ruleDay(asOf)>=start : !requireStart;
+  const coach=profile && activeDates && a.attempt_id ? coachStats(profile.spec, result.rows
+    .filter(row=>row.trade_id!=null && row.trade_attempt===a.attempt_id &&
+      (!row.entry_instant || Date.parse(row.entry_instant)<=asOf.getTime()) &&
+      (!start || (row.entry_instant && ruleDay(new Date(row.entry_instant))>=start)))
+    .map(row=>({symbol:row.symbol,instant:row.entry_instant,quantity:row.quantity})),selected?.maxContracts) : null;
   const lucid=lucidMonitor(a,configuredRows,asOf,active.length===1 && active[0].id===a.attempt_id);
-  return {lucid,configuredRisk:configuredRisk(a,configuredRows,asOf),configured:a.prop_starting_balance !== null,...standing,tradeCount:includedTrades.size,accountId,attemptId:a.attempt_id,firmToday,
+  const risk= configuredRisk(a,configuredRows,asOf);
+  if(profile && (!a.attempt_id || !a.currency || (profile.spec.currency && profile.spec.currency!==a.currency))) {
+    Object.assign(risk,{net:null,dailyHeadroom:null,drawdownHeadroom:null,
+      reason:'Select one attempt and check the account and instrument currencies. No automatic FX.'});
+  }
+  return {profile,coach,lucid,configuredRisk:risk,configured:a.prop_starting_balance !== null,...standing,tradeCount:includedTrades.size,accountId,attemptId:a.attempt_id,firmToday,
     currency:a.currency,asOf:asOf.toISOString(),ruleVersion:rule?.version ?? null,ruleSource:rule?.source ?? null,
     evidenceThrough:rule?.completeThrough ?? null,
     startingBalance:a.prop_starting_balance,target:a.prop_profit_target,maxDrawdown:a.prop_max_drawdown,

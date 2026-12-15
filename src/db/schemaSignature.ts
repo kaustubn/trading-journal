@@ -1,2 +1,2 @@
 // Generated from the operator initializer on a clean PostgreSQL 18 fixture.
-export const EXPECTED_STRUCTURE = 'fe59f2aa493c7f864a67c239706fbb2c1f262bb225007f2f4137f507b0614e40';
+export const EXPECTED_STRUCTURE = '72685bb97235cf1500d9cc6b51029ca69cfc603538cf64d1cbee3c48f4c06a73';

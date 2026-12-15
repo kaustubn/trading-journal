@@ -12,8 +12,8 @@ interface AddAccountModalProps {
 
 export default function AddAccountModal({ isOpen, onClose, onAccountAdded, token }: AddAccountModalProps) {
   const [broker, setBroker] = useState('zerodha');
-  const [accountType, setAccountType] = useState('live');
-  const [currency, setCurrency] = useState('INR');
+  const [accountType, setAccountType] = useState('');
+  const [currency, setCurrency] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
   const [accountName, setAccountName] = useState('');
   const [apiKey, setApiKey] = useState('');
@@ -45,8 +45,8 @@ export default function AddAccountModal({ isOpen, onClose, onAccountAdded, token
 
       // Reset form
       setBroker('zerodha');
-      setAccountType('live');
-      setCurrency('INR');
+      setAccountType('');
+      setCurrency('');
       setAccountNumber('');
       setAccountName('');
       setApiKey('');
@@ -88,22 +88,21 @@ export default function AddAccountModal({ isOpen, onClose, onAccountAdded, token
               <select value={accountType} onChange={(e) => {
                 const t = e.target.value;
                 setAccountType(t);
-                // futures accounts are usually USD, Indian live usually INR
-                setCurrency(t === 'live' ? 'INR' : 'USD');
               }} required>
-                <option value="live">Live (real money)</option>
-                <option value="simulation">Simulation (prop/Lucid)</option>
-                <option value="paper">Paper (TradingView)</option>
+                <option value="">Select account type</option>
+                <option value="evaluation">Evaluation</option>
+                <option value="funded">Funded</option>
+                <option value="personal">Personal</option>
+                <option value="paper">Paper</option>
+                <option value="backtest">Backtest</option>
               </select>
             </div>
           </div>
 
           <div className="form-group">
             <label>Currency *</label>
-            <select value={currency} onChange={(e) => setCurrency(e.target.value)} required>
-              <option value="INR">₹ INR (Indian Rupee)</option>
-              <option value="USD">$ USD (US Dollar)</option>
-            </select>
+            <input aria-label="Account currency" value={currency} onChange={e=>setCurrency(e.target.value.toUpperCase())}
+              placeholder="Three-letter code" pattern="[A-Z]{3}" required />
           </div>
 
           <div className="form-group">

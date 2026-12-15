@@ -31,56 +31,20 @@ const until = (ms: number, now: number) => {
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
   return d ? `in ${d}d ${h}h` : h ? `in ${h}h ${m}m` : `in ${m} min`;
 };
-const b64ToBytes = (b64: string) => { const p = '='.repeat((4 - (b64.length % 4)) % 4); const raw = atob((b64 + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(raw, c => c.charCodeAt(0)); };
-const deviceLabel = () => { const u = navigator.userAgent; return /iPhone|iPad/.test(u) ? 'iPhone / iPad' : /Android/.test(u) ? 'Android' : /Mac/.test(u) ? 'Mac' : /Windows/.test(u) ? 'Windows' : 'Browser'; };
-
 function Notifications({ token }: { token: string }) {
   const auth = { headers: { Authorization: `Bearer ${token}` } };
-  const supported = typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
-  const isIos = /iPhone|iPad/.test(navigator.userAgent);
-  const standalone = window.matchMedia?.('(display-mode: standalone)').matches || (navigator as any).standalone === true;
   const [s, setS] = useState<any>(null);
-  const [here, setHere] = useState<boolean | null>(null);   // this device subscribed?
-  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null);
   const [open, setOpen] = useState(false);
   useEffect(() => {
     axios.get('/api/alerts/settings', auth).then(r => setS(r.data.settings)).catch(() => setS(null));
-    if (supported) navigator.serviceWorker.ready.then(r => r.pushManager.getSubscription()).then(x => setHere(!!x)).catch(() => setHere(false));
-    else setHere(false);
   }, [token]);
   const save = async (patch: any) => {
     const next = { ...s, ...patch }; setS(next); setMsg(null);
     try { setS((await axios.put('/api/alerts/settings', { ...next, token: '' }, auth)).data.settings); } catch (e: any) { setMsg({ ok: false, t: e?.response?.data?.error || 'Could not save.' }); }
   };
-  const turnOn = async () => {
-    setBusy(true); setMsg(null);
-    try {
-      const perm = await Notification.requestPermission();
-      if (perm !== 'granted') throw new Error('Notifications are blocked for this site. Allow them in the browser / phone settings, then try again.');
-      const reg = await navigator.serviceWorker.ready;
-      const key = (await axios.get('/api/alerts/push/key', auth)).data.key;
-      const sub = (await reg.pushManager.getSubscription()) ?? await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
-      const r = await axios.post('/api/alerts/push/subscribe', { subscription: sub.toJSON(), label: deviceLabel() }, auth);
-      setS(r.data.settings); setHere(true);
-      setMsg({ ok: true, t: 'Device registered. Delivery requires owner approval.' });
-    } catch (e: any) { setMsg({ ok: false, t: e?.response?.data?.error || e?.message || 'Could not turn notifications on.' }); }
-    setBusy(false);
-  };
-  const turnOff = async () => {
-    setBusy(true); setMsg(null);
-    try {
-      const reg = await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.getSubscription();
-      if (sub) { await axios.post('/api/alerts/push/unsubscribe', { endpoint: sub.endpoint }, auth); await sub.unsubscribe(); }
-      setHere(false); setMsg({ ok: true, t: 'Off on this device.' });
-    } catch (e: any) { setMsg({ ok: false, t: e?.message || 'Could not turn off.' }); }
-    setBusy(false);
-  };
   if (!s) return null;
-  const on = here && s.push_enabled;
-  // the choices are saved per user, not per device: change them from any device once alerts are on somewhere
-  const anyOn = !!(s.push_enabled || s.enabled);
+  const on=!!s.enabled;
   const chk = (k: string, label: string) => (
     <label className="np-chk"><input type="checkbox" checked={!!s[k]} onChange={e => save({ [k]: e.target.checked })} /> {label}</label>
   );
@@ -88,18 +52,13 @@ function Notifications({ token }: { token: string }) {
     <div className={`hb-card np-notify${on ? ' on' : ''}`}>
       <div className="hb-between">
         <div className="np-notify-h">{on ? <Bell size={18} /> : <BellOff size={18} />}
-          <div><b>{on ? 'Notifications on for this device' : 'Get notified on this device'}</b>
-            <div className="hb-dim">Big releases {s.lead_min}–{Math.max(0, s.lead_min - 10)} min before, breaking market news, and fast NQ moves. Checked every 10 min on weekdays (about 3:00 to 17:00 BC), every 2 hours at night and on weekends.</div></div>
+          <div><b>Private Telegram preferences</b>
+            <div className="hb-dim">Device delivery is disabled. Saving preferences does not start the scheduler.</div>
+          </div>
         </div>
-        <div className="hb-row">
-          {on ? (<><button className="hb-btn" onClick={() => setOpen(!open)}>Choose</button><button className="hb-btn" disabled={busy} onClick={turnOff}>Turn off</button></>)
-            : <>{anyOn && <button className="hb-btn" onClick={() => setOpen(!open)} title="Which alerts and quiet hours (for all your devices)">Choose</button>}
-                <button className="hb-btn primary" disabled={busy || !supported || (isIos && !standalone)} onClick={turnOn}>Turn on</button></>}
-        </div>
+        {on && <button className="hb-btn" onClick={()=>setOpen(!open)}>Choose</button>}
       </div>
-      {!supported && <div className="hb-msg err">This browser can't show app notifications. Use Chrome / Edge / Safari 16.4+.</div>}
-      {supported && isIos && !standalone && !on && <div className="hb-msg">iPhone: tap Share → <b>Add to Home Screen</b>, open the journal from that icon, then tap Turn on (Apple only allows notifications for home-screen apps).</div>}
-      {(on || anyOn) && open && (
+      {on && open && (
         <div className="np-choose">
           {chk('news', 'Big scheduled releases (CPI, jobs, Fed…)')}
           <label className="np-chk">Warn me <select value={s.lead_min} onChange={e => save({ lead_min: Number(e.target.value) })}>{[10, 15, 30, 60].map(m => <option key={m} value={m}>{m} min</option>)}</select> before <span className="hb-dim">(arrives {s.lead_min}–{Math.max(0, s.lead_min - 10)} min before: checks run every 10 min)</span></label>

@@ -334,6 +334,11 @@ ALTER TABLE alert_log
     AND (delivery_outcome <> 'retryable' OR attempt_count BETWEEN 1 AND 2)
   );`,
   },
+  {
+    id: '022_account_profiles',
+    sql: `ALTER TABLE public.account_rules ADD COLUMN risk_profile jsonb;
+      ALTER TABLE public.account_attempts ADD COLUMN risk_profile jsonb, ADD COLUMN playbook_reviews jsonb;`,
+  },
 ];
 
 export async function runMigrations(client: PoolClient, list: Migration[] = MIGRATIONS): Promise<string[]> {

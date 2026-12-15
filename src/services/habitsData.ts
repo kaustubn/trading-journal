@@ -77,7 +77,8 @@ export async function violations(owner:number,accountId:number,days:number,attem
 export async function score(userId: number, accountId: number,asOf:Date=new Date()) {
   const DAYS = 400;
   const { list,complete,today,realizedDays,timezoneSource } = await violations(userId,accountId,DAYS,null,asOf);
-  if (!complete || !today) throw new Error('Discipline score unavailable: incomplete realized evidence');
+  if (!today) return { score: null, unavailable: 'account_clock' } as const;
+  if (!complete) return { score: null, unavailable: 'realized_results' } as const;
   const t = await pool.query(
     `SELECT to_char(${sessionTimestamp}, 'YYYY-MM-DD') AS day, count(*)::int AS trades, count(d.trade_id)::int AS debriefed
        FROM trades t JOIN accounts a ON a.id = t.account_id LEFT JOIN trade_debriefs d ON d.trade_id = t.id

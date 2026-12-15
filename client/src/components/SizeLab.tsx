@@ -5,7 +5,7 @@
 // trading-system roboquant/journal_import/export_bp_sizelab.py (same rules as the paper bot), or any CSV.
 import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
-import { PROP_PRESETS } from '../../../src/shared/propRules';
+import PassPlanner from './PassPlanner';
 import type { DdType } from '../../../src/shared/propRules';
 import { filterTrades, byDay, historical, bootstrap, fullHistory, parseTradesCsv, byEra, noEdgeTrades, Account, Sizing, Costs, Filter, Funded, LabTrade, POINT_VALUE } from '../../../src/shared/sizeLab';
 import { Explain, RangePicker, DateRange } from './MemoryKit';
@@ -16,10 +16,10 @@ import '../styles/MemoryKit.css';
 interface Fees { attempt: number; monthly: number; reset: number }
 interface Setup { name: string; preset: string; a: Account; s: Sizing; c: Costs; f: Filter; range: DateRange; fee: Fees; strict: boolean; funded: Funded }
 const DEFAULT: Setup = {
-  name: 'My setup', preset: 'lucid-25k',
-  a: { start: 25000, target: 1250, maxDd: 1000, ddType: 'eod', lockAtStart: false, dailyLoss: null, dailyLossFails: false, consistencyPct: 50, minDays: null, maxContracts: 20 },
+  name: 'Research scenario', preset: 'custom',
+  a: { start: 0, target: 0, maxDd: 0, ddType: 'eod', lockAtStart: false, dailyLoss: null, dailyLossFails: false, consistencyPct: null, minDays: null, maxContracts: 0 },
   s: { contract: 'MNQ', mode: 'risk', contracts: 1, riskUsd: 150, pctRoom: 15, maxStopUsd: null, halveAfterLosses: 0, myDailyStop: null, myDailyTarget: null, maxTradesDay: null, oneAtATime: true },
-  c: { commission: 1, slipEntry: 0.5, slipExit: 0.5 },
+  c: { commission: NaN, slipEntry: NaN, slipExit: NaN },
   f: { from: '', to: '', startMin: 575, endMin: 930, skipNews: false },
   range: { dateFrom: '', dateTo: '', label: 'All data' },
   fee: { attempt: 0, monthly: 0, reset: 0 },
@@ -38,13 +38,23 @@ const toMin = (s: string) => { const m = /^(\d{1,2}):(\d{2})$/.exec(s.trim()); r
 function Num({ label, value, onChange, blank, step = 1, hint, width = 90 }: { label: string; value: number | null; onChange: (v: number | null) => void; blank?: boolean; step?: number; hint?: string; width?: number }) {
   return (
     <label className="bl-field" title={hint}>{label}
-      <input type="number" step={step} value={value ?? ''} placeholder={blank ? 'none' : ''} style={{ width }}
+      <input type="number" step={step} value={value!=null&&Number.isFinite(value)?value:''} placeholder={blank ? 'none' : ''} style={{ width }}
         onChange={e => { const v = e.target.value.trim(); onChange(v === '' ? (blank ? null : 0) : Number(v)); }} />
     </label>
   );
 }
 
-export default function SizeLab({ token }: { token: string }) {
+export default function SizeLab({ token, account, attempt }: { token: string; account: number | null; attempt: number | null }) {
+  const [history,setHistory]=useState(false);
+  return <>
+    {account ? <PassPlanner scope={{token,accountId:account,attempt}} view="sizelab"/> : <p>Select an account for sizing.</p>}
+    <details className="kit" onToggle={e=>setHistory(e.currentTarget.open)}>
+      <summary>Historical futures simulation · separate research assumptions</summary>
+      {history&&<ResearchLab token={token}/>}
+    </details>
+  </>;
+}
+function ResearchLab({token}:{token:string}) {
   const auth = useMemo(() => ({ headers: { Authorization: `Bearer ${token}` } }), [token]);
   const [doc, setDoc] = useState<{ name: string; source?: string; uploaded?: string; trades: LabTrade[] } | null | undefined>(undefined);
   const [upMsg, setUpMsg] = useState('');
@@ -67,7 +77,7 @@ export default function SizeLab({ token }: { token: string }) {
       setDoc(g.data.doc); setUpMsg(`Loaded ${r.data.trades} trades.`);
     } catch (e: any) { setUpMsg(e?.response?.data?.error || 'Could not read that file (JSON from export_bp_sizelab.py, or a CSV).'); }
   };
-  const [st, setSt] = useState<Setup>(() => { const v = load<Setup>(KEY, DEFAULT); const c: Costs = v.c && (v.c as any).slipEntry === undefined && (v.c as any).slipPts !== undefined ? { commission: v.c.commission, slipEntry: (v.c as any).slipPts, slipExit: 0.5 } : { ...DEFAULT.c, ...v.c };
+  const [st, setSt] = useState<Setup>(() => { const v = load<Setup>(KEY, DEFAULT); const c: Costs = v.c && (v.c as any).slipEntry === undefined && (v.c as any).slipPts !== undefined ? { commission: v.c.commission, slipEntry: (v.c as any).slipPts, slipExit: NaN } : { ...DEFAULT.c, ...v.c };
     return { ...DEFAULT, ...v, a: { ...DEFAULT.a, ...v.a }, s: { ...DEFAULT.s, ...v.s }, c, f: { ...DEFAULT.f, ...v.f }, fee: { ...DEFAULT.fee, ...(v.fee || {}) }, funded: { ...DEFAULT.funded, ...(v.funded || {}) }, strict: v.strict ?? DEFAULT.strict }; });
   const TRADES: LabTrade[] = (st.strict && (doc as any)?.tradesStrict ? (doc as any).tradesStrict : doc?.trades) ?? [];
   const [saved, setSaved] = useState<Setup[]>(() => load<Setup[]>(SAVED, []));
@@ -82,16 +92,14 @@ export default function SizeLab({ token }: { token: string }) {
   const F = (p: Partial<Filter>) => setSt(x => ({ ...x, f: { ...x.f, ...p } }));
   const FE = (p: Partial<Fees>) => setSt(x => ({ ...x, fee: { ...x.fee, ...p } }));
   const FU = (p: Partial<Funded>) => setSt(x => ({ ...x, funded: { ...x.funded, ...p } }));
-  const pickPreset = (id: string) => {
-    const p = PROP_PRESETS.find(x => x.id === id);
-    if (!p) { setSt(x => ({ ...x, preset: 'custom' })); return; }
-    setSt(x => ({ ...x, preset: id, a: { ...x.a, start: p.size, target: p.target ?? x.a.target, maxDd: p.maxDrawdown ?? x.a.maxDd, ddType: p.ddType, lockAtStart: p.lockAtStart, dailyLoss: p.dailyLoss, consistencyPct: p.consistencyPct, minDays: p.minDays } }));
-  };
-  const setContract = (c: 'NQ' | 'MNQ') => setSt(x => ({ ...x, s: { ...x.s, contract: c }, c: { ...x.c, commission: c === 'NQ' ? 3.5 : 1 }, a: { ...x.a, maxContracts: c === 'NQ' ? Math.max(1, Math.round(x.a.maxContracts / 10)) : x.a.maxContracts * (x.s.contract === 'NQ' ? 10 : 1) } }));
-
+  const setContract = (contract: Sizing['contract']) => setSt(x => ({
+    ...x, s:{...x.s,contract}, c:{commission:NaN,slipEntry:NaN,slipExit:NaN}, a:{...x.a,maxContracts:0}
+  }));
+  const inputsKnown=[st.c.commission,st.c.slipEntry,st.c.slipExit].every(n=>typeof n==='number' && Number.isFinite(n) && n>=0) &&
+    [st.a.start,st.a.target,st.a.maxDd,st.a.maxContracts].every(n=>Number.isFinite(n) && n>0);
   // recompute (debounced; the shuffled test takes ~0.5 s)
   useEffect(() => {
-    if (!TRADES.length) { setRes(null); return; }
+    if (!TRADES.length || !inputsKnown) { setRes(null); setBusy(false); return; }
     setBusy(true);
     const id = setTimeout(() => {
       const f = { ...st.f, from: st.range.dateFrom, to: st.range.dateTo };
@@ -125,6 +133,7 @@ export default function SizeLab({ token }: { token: string }) {
 
   return (
     <div className="bl-wrap">
+      {!inputsKnown&&<p>Net unavailable. Enter starting balance, target, drawdown, maximum quantity, fees and slippage for this simulation.</p>}
       <div className="bl-card">
         <h3>Size &amp; Pass Lab{doc ? ` · ${doc.name}` : ''}</h3>
         <Explain id="sizelab" title="What is this?" what={`Replays the ${TRADES.length.toLocaleString()} breakout pullback research trades (NQ, 2016–2026, same rules as the paper bot) through a prop evaluation with the account rules, size and filters you choose. Change any number and the results update. Your settings are saved in this browser.`}
@@ -133,7 +142,7 @@ export default function SizeLab({ token }: { token: string }) {
             'Sizes are whole contracts and each trade is checked against the drawdown at its worst point while open, so results are stricter than a simple R calculation.',
             'Whole history at this size = no account limits: total, average per trade, worst drawdown, worst losing streak. Go-live gate step 3: worst drawdown must be 50% or less of the account’s max drawdown.',
             'Skipped = trades whose stop was too wide for your size or your max stop.']}
-          filters={[['Account', 'pick a firm preset, then fix any number to match your exact plan (firm rules change: check their site)'], ['Size', 'fixed contracts, a $ risk per trade (contracts = risk ÷ stop), or a % of the drawdown room you have left'], ['Costs', 'commission per contract round trip and extra slippage in points'], ['Which trades', 'dates, entry time window (ET) and whether to skip trades open during big news']]}
+          filters={[['Account', 'enter your own historical scenario and review every assumption'], ['Size', 'fixed contracts, a $ risk per trade (contracts = risk ÷ stop), or a % of the drawdown room you have left'], ['Costs', 'commission per contract round trip and extra slippage in points'], ['Which trades', 'dates, entry time window (ET) and whether to skip trades open during big news']]}
           example="Lucid 25K, MNQ, $150 risk per trade: try morning only (9:35–11:30) and compare pass % and months with all day." />
         {doc === undefined && <p className="bl-dim">Loading your trades…</p>}
         {doc && <p className="bl-dim">{TRADES.length.toLocaleString()} trades{doc.source ? ` · ${doc.source}` : ''}. Stop of one {st.s.contract}: median {usd(stopDist.med)}, 1 in 10 trades over {usd(stopDist.p90)}. Research trades, not a promise: the forward paper test (30+ trades) still decides.</p>}
@@ -150,8 +159,6 @@ export default function SizeLab({ token }: { token: string }) {
       <div className="bl-card">
         <div className="bl-head"><b>1. Account</b></div>
         <div className="bl-rules" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end' }}>
-          <label className="bl-field">Preset<select value={st.preset} onChange={e => pickPreset(e.target.value)}>
-            <option value="custom">Custom</option>{PROP_PRESETS.map(p => <option key={p.id} value={p.id}>{p.firm} · {p.plan}</option>)}</select></label>
           <Num label="Start $" value={st.a.start} onChange={v => A({ start: v ?? 0 })} />
           <Num label="Profit target $" value={st.a.target} onChange={v => A({ target: v ?? 0 })} />
           <Num label="Max drawdown $" value={st.a.maxDd} onChange={v => A({ maxDd: v ?? 0 })} />
@@ -164,7 +171,6 @@ export default function SizeLab({ token }: { token: string }) {
           <Num label="Min trading days" value={st.a.minDays} blank onChange={v => A({ minDays: v })} />
           <Num label={`Max ${st.s.contract} contracts`} value={st.a.maxContracts} onChange={v => A({ maxContracts: Math.max(1, v ?? 1) })} />
         </div>
-        {st.preset !== 'custom' && <p className="bl-dim">{PROP_PRESETS.find(p => p.id === st.preset)?.note} Checked {PROP_PRESETS.find(p => p.id === st.preset)?.checked}: confirm on the firm’s site.</p>}
       </div>
 
       <div className="bl-card">
@@ -186,9 +192,9 @@ export default function SizeLab({ token }: { token: string }) {
       <div className="bl-card">
         <div className="bl-head"><b>3. Costs and which trades</b></div>
         <div className="bl-rules" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end' }}>
-          <Num label="Commission $ / contract" value={st.c.commission} step={0.1} onChange={v => C({ commission: v ?? 0 })} />
-          <Num label="Slippage on entry (pts)" value={st.c.slipEntry ?? 0} step={0.25} onChange={v => C({ slipEntry: v ?? 0 })} hint="the entry is a stop order: you usually fill a little worse" />
-          <Num label="Slippage on stop / time exits (pts)" value={st.c.slipExit ?? 0} step={0.25} onChange={v => C({ slipExit: v ?? 0 })} hint="stops and time exits are market orders; targets are limit orders (no slippage)" />
+          <Num label="Commission $ / contract" value={st.c.commission} blank step={0.01} onChange={v => C({ commission: v ?? NaN })} />
+          <Num label="Slippage on entry (pts)" value={st.c.slipEntry ?? null} blank step={0.25} onChange={v => C({ slipEntry: v ?? NaN })} hint="the entry is a stop order: you usually fill a little worse" />
+          <Num label="Slippage on stop / time exits (pts)" value={st.c.slipExit ?? null} blank step={0.25} onChange={v => C({ slipExit: v ?? NaN })} hint="stops and time exits are market orders; targets are limit orders (no slippage)" />
           <label className="mk-check" title="A resting limit order is only sure to fill when price trades through it"><input type="checkbox" checked={st.strict} onChange={e => setSt(x => ({ ...x, strict: e.target.checked }))} /> targets need 1 tick through</label>
           <label className="mk-check" title="Skip a new signal while the previous trade is still open (one position at a time)"><input type="checkbox" checked={!!st.s.oneAtATime} onChange={e => S({ oneAtATime: e.target.checked })} /> one trade at a time</label>
           <Num label="Eval fee $ (per attempt)" value={st.fee.attempt} onChange={v => FE({ attempt: v ?? 0 })} hint="one-time price of an evaluation (0 if monthly)" />
